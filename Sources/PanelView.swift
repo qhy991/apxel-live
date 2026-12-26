@@ -4,6 +4,7 @@ import SwiftUI
 struct PanelView: View {
     @ObservedObject var desk: Desk
     @FocusState private var editing: Bool
+    @State private var showCard = false
 
     private var working: Bool {
         [.listening, .observing, .thinking, .executing, .speaking].contains(desk.phase)
@@ -75,7 +76,7 @@ struct PanelView: View {
             Button(action: desk.toggleSize) {
                 HStack(spacing: 10) {
                     Mark()
-                    Text("Apxel Desk · Mini").font(.system(size: 15, weight: .semibold))
+                    Text("Apxel Voice").font(.system(size: 15, weight: .semibold))
                         .fixedSize()
                     wave.frame(minWidth: 56, maxWidth: 135).frame(height: 32)
                     Text(desk.watching ? "正在跟随" : (desk.phase == .idle && !desk.title.isEmpty ? desk.title : phaseName))
@@ -88,7 +89,7 @@ struct PanelView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help("展开 Apxel Desk")
+            .help("展开 Apxel Voice")
             if desk.phase == .listening { microphone }
             if working || desk.phase == .review || desk.watching { stop }
         }
@@ -126,7 +127,7 @@ struct PanelView: View {
         HStack(spacing: 4) {
             Mark().padding(.trailing, 6)
             VStack(alignment: .leading, spacing: 2) {
-                Text("Apxel Desk · Mini").font(.system(size: 16, weight: .semibold))
+                Text("Apxel Voice").font(.system(size: 16, weight: .semibold))
                 Text(verbatim: desk.watching ? "跟随中 · 本机" : desk.model)
                     .font(.system(size: 11.5))
                     .foregroundStyle(Ink.muted)
@@ -141,12 +142,19 @@ struct PanelView: View {
             Menu {
                 Button(desk.watching ? "停止跟随窗口" : "跟随目标窗口", systemImage: "rectangle.dashed.badge.record", action: desk.toggleWatch)
                     .disabled(working || desk.phase == .review)
+                if !desk.localChat {
+                    Toggle("MiniCPM-o 直接听取录音", isOn:$desk.directVoice)
+                        .disabled(working || desk.phase == .review)
+                    Toggle("执行期间在本机听取停止口令", isOn:$desk.stopByVoice)
+                        .disabled(working || desk.phase == .review || !desk.directVoice)
+                    Divider()
+                }
                 Button(desk.localChat ? "切到 MiniCPM-o 4.5 操作电脑" : "切到本机 Qwen3 问答", action: desk.switchMode)
                     .disabled(working || desk.phase == .review)
                 Button("清空对话", systemImage: "trash", action: desk.clear)
                     .disabled(working || desk.phase == .review)
                 Divider()
-                Button("退出 Apxel Desk", systemImage: "power", action: desk.quit)
+                Button("退出 Apxel Voice", systemImage: "power", action: desk.quit)
             } label: {
                 Image(systemName: "ellipsis").frame(width: 28, height: 28).contentShape(Rectangle())
             }
@@ -165,15 +173,19 @@ struct PanelView: View {
         VStack(spacing: 12) {
             wave.frame(width: 316, height: 60)
                 .accessibilityHidden(true)
-            Text(desk.localChat ? "想问点什么？" : "想让我帮你做什么？")
+            Text(desk.localChat ? "想问点什么？" : (desk.directVoice ? "点麦克风，说出要做的事" : "想让我帮你做什么？"))
                 .font(.system(size: 19, weight: .medium))
+            if !desk.localChat {
+                Text(desk.directVoice ? "一次录音最长 12 秒，确认后交给 MiniCPM-o" : "本机听写，确认后仅发送文字和选定画面")
+                    .font(.system(size:12)).foregroundStyle(Ink.muted)
+            }
             HStack(spacing: 8) {
                 if desk.localChat {
                     example("怎样整理会议记录？", "square.and.pencil")
                 } else {
                     example("打开计算器", "plus.forwardslash.minus")
-                    if desk.access { example("标出搜索", "scope") }
-                    else { example("起草会议通知", "square.and.pencil") }
+                    if desk.access { example("128 × 36", "number") }
+                    else { example("打开日历", "calendar") }
                     if desk.access { example("解释这个窗口", "macwindow") }
                     else { example("打开访达", "macwindow") }
                 }
@@ -218,12 +230,35 @@ struct PanelView: View {
                 Spacer(minLength: 0)
                 if working || desk.watching { stop }
             }
+            if desk.listeningForStop {
+                Label("本机正在监听「停一下」 · Esc 也可停止", systemImage:"waveform")
+                    .font(.system(size:12)).foregroundStyle(Ink.mint)
+            }
+            if let image = desk.voicePreview {
+                Button { showCard = true } label: {
+                    Image(nsImage:image).resizable().scaledToFit()
+                        .frame(maxWidth:.infinity,maxHeight:146)
+                        .clipShape(RoundedRectangle(cornerRadius:7))
+                        .overlay(alignment:.bottomTrailing) {
+                            Image(systemName:"plus.magnifyingglass").padding(5)
+                                .background(.black.opacity(0.75), in:Circle())
+                        }
+                }
+                .buttonStyle(.plain)
+                .help("放大检查发送给模型的画面和操作卡")
+                .accessibilityLabel("放大查看本次操作卡")
+                .popover(isPresented:$showCard) {
+                    ScrollView { Image(nsImage:image).resizable().scaledToFit() }
+                        .frame(width:min(image.size.width,660),height:min(image.size.height,520))
+                }
+                .onDisappear { showCard = false }
+            }
             if !desk.message.isEmpty || !desk.suggestions.isEmpty {
                 ViewThatFits(in: .vertical) {
                     details.fixedSize(horizontal: false, vertical: true)
                     ScrollView { details.padding(.trailing, 6) }
                 }
-                .frame(maxHeight: 186)
+                .frame(maxHeight: desk.voicePreview == nil ? 186 : 102)
             }
             if desk.phase == .review {
                 HStack(spacing: 8) {
@@ -287,7 +322,7 @@ struct PanelView: View {
                     }
                 }
                 if desk.phase == .listening {
-                    Text("点 ✓ 结束录音并转写")
+                    Text(desk.prompt.isEmpty ? "点 ✓ 结束录音" : desk.prompt).lineLimit(1)
                         .foregroundStyle(Ink.muted)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 } else {
@@ -347,14 +382,14 @@ struct PanelView: View {
 
     private var microphone: some View {
         let recording = desk.phase == .listening
-        let hint = recording ? "结束录音并转写" : "开始语音输入"
+        let hint = recording ? "结束录音" : (desk.recordingDirectly ? "录音交给 MiniCPM-o" : "开始本机听写")
         return Button(action: desk.microphone) {
             Image(systemName: recording ? "checkmark" : "mic.fill")
                 .font(.system(size: 15, weight: .medium))
                 .frame(width: 33, height: 33)
         }
-        .buttonStyle(DeskButton(recording ? .primary : .chip))
-        .disabled(working && !recording && desk.phase != .speaking && desk.phase != .thinking)
+        .buttonStyle(DeskButton(recording || desk.recordingDirectly ? .primary : .chip))
+        .disabled(working && !recording && desk.phase != .speaking)
         .accessibilityLabel(hint)
         .help(hint)
     }

@@ -4,8 +4,88 @@ import Speech
 import Vision
 import ScreenCaptureKit
 
+// The tap writes on the audio thread. Finishing seals the buffer before resampling it.
+private final class VoiceClip {
+    static let duration: TimeInterval = 12
+    private let lock = NSLock()
+    private var input: AVAudioPCMBuffer?
+
+    init(format: AVAudioFormat) throws {
+        guard format.commonFormat == .pcmFormatFloat32,
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(format.sampleRate * Self.duration)) else {
+            throw DeskError("无法准备麦克风录音。")
+        }
+        input = buffer
+    }
+
+    func append(_ chunk: AVAudioPCMBuffer) {
+        lock.withLock {
+            guard let input, chunk.format == input.format,
+                  let source = chunk.floatChannelData, let destination = input.floatChannelData else { return }
+            let frames = min(chunk.frameLength, input.frameCapacity - input.frameLength)
+            guard frames > 0 else { return }
+            let channels = input.format.isInterleaved ? 1 : Int(input.format.channelCount)
+            for c in 0..<channels {
+                destination[c].advanced(by: Int(input.frameLength) * input.stride)
+                    .update(from: source[c], count: Int(frames) * input.stride)
+            }
+            input.frameLength += frames
+        }
+    }
+
+    func wav() throws -> Data {
+        let recorded = lock.withLock { defer { input = nil }; return input }
+        guard let recorded, recorded.frameLength > 0 else { throw DeskError("没有录到声音，请重试。") }
+        let rate = 16_000
+        guard let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: Double(rate), channels: 1, interleaved: true),
+              let converter = AVAudioConverter(from: recorded.format, to: format),
+              let output = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(Double(rate) * Self.duration)) else {
+            throw DeskError("无法准备语音格式。")
+        }
+        var supplied = false
+        var error: NSError?
+        let status = converter.convert(to: output, error: &error) { _, state in
+            if supplied { state.pointee = .endOfStream; return nil }
+            supplied = true
+            state.pointee = .haveData
+            return recorded
+        }
+        guard status != .error, output.frameLength > 0, let pcm = output.int16ChannelData?[0] else {
+            throw DeskError("语音转换失败，请重试。")
+        }
+        let bytes = Int(output.frameLength) * 2
+        var data = Data("RIFF".utf8)
+        func put<T: FixedWidthInteger>(_ number: T) {
+            withUnsafeBytes(of: number.littleEndian) { data.append(contentsOf: $0) }
+        }
+        put(UInt32(36 + bytes))
+        data.append(contentsOf: "WAVEfmt ".utf8)
+        put(UInt32(16))
+        put(UInt16(1))
+        put(UInt16(1))
+        put(UInt32(rate))
+        put(UInt32(rate * 2))
+        put(UInt16(2))
+        put(UInt16(16))
+        data.append(contentsOf: "data".utf8)
+        put(UInt32(bytes))
+        data.append(UnsafeRawPointer(pcm).assumingMemoryBound(to: UInt8.self), count: bytes)
+        return data
+    }
+}
+
 @MainActor
 final class Voice: NSObject, AVSpeechSynthesizerDelegate {
+    private enum Mode {
+        case dictation, omni, monitor(() -> Void)
+        var monitoring: Bool {
+            if case .monitor = self { return true }
+            return false
+        }
+    }
+    private var mode: Mode?
+    private var clip: VoiceClip?
+    private var hint = ""
     private var engine: AVAudioEngine?
     private var task: SFSpeechRecognitionTask?
     private var request: SFSpeechAudioBufferRecognitionRequest?
@@ -16,59 +96,125 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate {
     var onReadEnd: (() -> Void)?
     var level: ((Double) -> Void)?
     var transcript: ((String, Bool) -> Void)?
+    var monitorChanged: ((Bool) -> Void)?
+    var recording: ((Data, String) -> Void)?
     var failed: ((String) -> Void)?
 
-    func listen() {
+    func listen() { start(.dictation) }
+    func listenOmni() { start(.omni) }
+
+    func monitorStop(_ stop: @escaping () -> Void) {
+        guard mode == nil, reading == nil, AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
+              SFSpeechRecognizer.authorizationStatus() == .authorized else { return }
+        start(.monitor(stop))
+    }
+
+    func endStopMonitor() {
+        if case .monitor = mode { cancel() }
+    }
+
+    private func start(_ kind: Mode) {
         cancel()
+        mode = kind
         let token = session
         Task { [self] in
-            let permitted = await AVCaptureDevice.requestAccess(for: .audio)
-            guard session == token else { return }
-            guard permitted else { failed?("请在系统设置的「麦克风」中允许 Apxel Desk。"); return }
-            let authorization = await withCheckedContinuation { reply in
-                SFSpeechRecognizer.requestAuthorization { reply.resume(returning: $0) }
+            guard token == session else { return }
+            let monitoring = kind.monitoring
+            if !monitoring {
+                let permitted = await AVCaptureDevice.requestAccess(for: .audio)
+                guard session == token else { return }
+                guard permitted else { fail("请在系统设置中允许麦克风访问。"); return }
+                if SFSpeechRecognizer.authorizationStatus() == .notDetermined {
+                    _ = await withCheckedContinuation { reply in
+                        SFSpeechRecognizer.requestAuthorization { reply.resume(returning: $0) }
+                    }
+                }
             }
             guard session == token else { return }
-            guard authorization == .authorized else {
-                failed?("请在系统设置的「语音识别」中允许 Apxel Desk。"); return
-            }
-            guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "zh-CN")),
-                  recognizer.supportsOnDeviceRecognition, recognizer.isAvailable else {
-                failed?("未能启用本机中文听写。请在系统设置下载中文听写资源，或使用键盘。"); return
-            }
-            let request = SFSpeechAudioBufferRecognitionRequest()
-            request.requiresOnDeviceRecognition = true
-            request.shouldReportPartialResults = true
-            let engine = AVAudioEngine()
-            let node = engine.inputNode
-            let format = node.outputFormat(forBus: 0)
-            guard format.channelCount > 0 && format.sampleRate > 0 else { failed?("没有可用的麦克风。"); return }
-            node.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] buffer, _ in
-                request.append(buffer)
-                if let data = buffer.floatChannelData?.pointee {
+            do {
+                let engine = AVAudioEngine()
+                let node = engine.inputNode
+                let format = node.outputFormat(forBus: 0)
+                guard format.channelCount > 0 && format.sampleRate > 0 else { throw DeskError("没有可用的麦克风。") }
+                if case .omni = kind { clip = try VoiceClip(format: format) }
+                try startRecognition(token)
+                node.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self, request, clip] buffer, _ in
+                    clip?.append(buffer)
+                    request?.append(buffer)
+                    guard !monitoring, let data = buffer.floatChannelData?.pointee else { return }
                     var peak: Float = 0
                     for i in stride(from: 0, to: Int(buffer.frameLength), by: 8) { peak = max(peak, abs(data[i])) }
                     let volume = min(1, Double(peak) * 4)
-                    DispatchQueue.main.async { if self?.session == token { self?.level?(volume) } }
+                    DispatchQueue.main.async {
+                        if self?.session == token, self?.engine != nil { self?.level?(volume) }
+                    }
                 }
-            }
-            self.engine = engine
-            self.request = request
-            do { try engine.start() } catch { cancel(); failed?("麦克风启动失败。"); return }
-            task = recognizer.recognitionTask(with: request) { [weak self] result, error in
-                DispatchQueue.main.async {
-                    guard let self, self.session == token else { return }
-                    if let result {
-                        let text = result.bestTranscription.formattedString
-                        if result.isFinal { self.cancel() }
-                        self.transcript?(text, result.isFinal)
-                    } else if error != nil { self.cancel(); self.failed?("没听清楚，请再试一次或输入文字。") }
+                self.engine = engine
+                try engine.start()
+                if monitoring { monitorChanged?(true); return }
+                timeout = Timer.scheduledTimer(withTimeInterval: clip == nil ? 40 : VoiceClip.duration, repeats: false) { [weak self] _ in
+                    Task { @MainActor in if self?.session == token { self?.finish() } }
                 }
-            }
-            timeout = Timer.scheduledTimer(withTimeInterval: 40, repeats: false) { [weak self] _ in
-                Task { @MainActor in if self?.session == token { self?.finish() } }
+            } catch { fail(error.localizedDescription) }
+        }
+    }
+
+    private func startRecognition(_ token: Int) throws {
+        guard SFSpeechRecognizer.authorizationStatus() == .authorized,
+              let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "zh-CN")),
+              recognizer.supportsOnDeviceRecognition, recognizer.isAvailable else {
+            if clip != nil { return }
+            throw DeskError("请允许语音识别并在系统设置中下载中文听写资源。")
+        }
+        let request = SFSpeechAudioBufferRecognitionRequest()
+        request.requiresOnDeviceRecognition = true
+        request.shouldReportPartialResults = true
+        self.request = request
+        task = recognizer.recognitionTask(with: request) { [weak self] result, error in
+            let text = result?.bestTranscription.formattedString
+            let final = result?.isFinal == true
+            DispatchQueue.main.async {
+                guard let self, self.session == token else { return }
+                self.recognized(text, final: final, failed: error != nil)
             }
         }
+    }
+
+    static func isStop(_ text:String) -> Bool {
+        let phrase = text.lowercased().trimmingCharacters(in: CharacterSet.punctuationCharacters.union(.whitespacesAndNewlines))
+        return ["停止", "停一下", "停下", "取消", "别点了", "暂停", "stop"].contains(where:phrase.hasSuffix)
+    }
+
+    private func recognized(_ text: String?, final: Bool, failed: Bool) {
+        switch mode {
+        case .monitor(let stop):
+            if Self.isStop(text ?? "") {
+                cancel()
+                stop()
+            } else if failed { cancel() }
+            else if final { start(.monitor(stop)) }
+        case .omni:
+            if let text, !text.isEmpty {
+                hint = text
+                transcript?(text, false)
+            }
+            if final || failed {
+                task = nil
+                if engine == nil { deliverRecording() }
+            }
+        case .dictation:
+            if let text {
+                if final { cancel() }
+                transcript?(text, final)
+            } else if failed { fail("没听清楚，请再试一次或输入文字。") }
+        case nil: break
+        }
+    }
+
+    private func fail(_ message: String) {
+        if case .monitor = mode { cancel(); return }
+        cancel()
+        failed?(message)
     }
 
     private func stopMic() {
@@ -81,21 +227,43 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate {
         request = nil
         level?(0)
     }
+
     func finish() {
+        guard let mode, !mode.monitoring else { return }
+        guard engine != nil else {
+            if timeout == nil { fail("录音尚未开始，请重试。") }
+            return
+        }
         timeout?.invalidate()
         stopMic()
+        if clip != nil && task == nil { deliverRecording(); return }
         let token = session
-        timeout = Timer.scheduledTimer(withTimeInterval: 3, repeats: false) { [weak self] _ in
+        // Allow a final routing hint after the tap closes. Only dictation requires it.
+        timeout = Timer.scheduledTimer(withTimeInterval: clip == nil ? 3 : 0.6, repeats: false) { [weak self] _ in
             Task { @MainActor in
                 guard let self, token == self.session else { return }
-                self.cancel()
-                self.failed?("未收到完整转写，可直接编辑输入框中的文字。")
+                if self.clip != nil { self.deliverRecording() }
+                else { self.fail("未收到完整转写，可直接编辑输入框中的文字。") }
             }
         }
     }
+
+    private func deliverRecording() {
+        guard let clip else { return }
+        let text = hint
+        cancel()
+        do { recording?(try clip.wav(), text) }
+        catch { failed?(error.localizedDescription) }
+    }
+
     func cancel() {
         session += 1
         timeout?.invalidate()
+        timeout = nil
+        if mode?.monitoring == true { monitorChanged?(false) }
+        mode = nil
+        clip = nil
+        hint = ""
         stopMic()
         task?.cancel()
         task = nil
@@ -133,7 +301,7 @@ enum Screen {
 
     static func authorize() throws {
         guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else {
-            throw DeskError("需要「屏幕与系统音频录制」权限。允许后请重启 Apxel Desk，或直接导入图片。")
+            throw DeskError("需要「屏幕与系统音频录制」权限。允许后请重启 Apxel Voice，或直接导入图片。")
         }
     }
 

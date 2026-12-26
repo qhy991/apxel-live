@@ -13,7 +13,7 @@ extension DeskApp {
         print(name,host.bounds.size)
     }
     private func waitForResult() async throws {
-        for _ in 0..<800 {
+        for _ in 0..<1050 {
             if [.idle,.review,.failed].contains(state.phase) { break }
             try await Task.sleep(for:.milliseconds(100))
         }
@@ -59,8 +59,67 @@ extension DeskApp {
         try await save("mini-result")
     }
 
-    private func checkCalculatorControls() async throws {
-        guard state.access else { throw DeskError("Apxel Desk MiniCPM 尚无辅助功能授权，未操作窗口。") }
+    private func checkVoice(_ fixtures: URL) async throws {
+        func record(_ name: String, _ hint: String) throws {
+            let data = try Data(contentsOf: fixtures.appendingPathComponent(name + ".wav"))
+            state.receiveVoice(data, hint: hint)
+            guard state.phase == .review, state.reviewLabel != "确认执行", state.voicePreview != nil else {
+                throw DeskError("未生成录音和操作预览。\(state.message)")
+            }
+        }
+        func choose(_ expected: String) async throws {
+            let clock = ContinuousClock()
+            let elapsed = try await clock.measure {
+                state.confirm()
+                try await waitForResult()
+            }
+            print("roundtrip", elapsed, "choice", state.title, state.message)
+            guard state.phase == .review, state.title == expected, state.reviewLabel == "确认执行" else {
+                throw DeskError("语音选择错误，未执行。")
+            }
+        }
+        try record("calc", "请帮我打开计算器。")
+        try await save("voice-request")
+        try await choose("打开计算器")
+        try await save("voice-choice")
+        state.confirm()
+        try await waitForResult()
+        let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        print("frontmost", front ?? "nil", state.message)
+        guard front == "com.apple.calculator" else { throw DeskError("计算器不在前台。") }
+
+        // Deliberately put Calendar at a different index in the attached picture.
+        let other = ["访达","日历","文本编辑","计算器","备忘录","地图"].map { "打开 " + $0 }
+        let conflicting = try ActionCard.jpeg(labels:other,app:"请根据语音只回答操作编号，无法完成答0")
+        guard let image = NSImage(data:conflicting) else { throw DeskError("无法生成测试画面。") }
+        state.context = image
+        try record("calendar", "帮我打开日历。")
+        guard state.context == nil, state.message.contains("包含当前选定的画面") else { throw DeskError("画面没有冻结。") }
+        try await save("voice-frame")
+        try await choose("打开日历")
+        state.stop()
+        state.confirm()
+        guard state.phase == .idle, NSWorkspace.shared.frontmostApplication?.bundleIdentifier == front else {
+            throw DeskError("取消后仍有操作。")
+        }
+        let stop = try Data(contentsOf: fixtures.appendingPathComponent("stop.wav"))
+        state.request(try MiniTask(goal:"", app:"桌面", actions:Desk.launchActions, intent:.chat, audio:stop))
+        state.confirm()
+        try await waitForResult()
+        print("cancel",state.title,state.message)
+        guard state.phase == .idle, state.title == "没有执行操作" else { throw DeskError("未拒绝取消指令。") }
+
+        let goal = "打开计算器帮我算一下 128×36再把结果告诉我。"
+        guard let calculation = Calculation(goal), calculation.answer == "4608",
+              calculation.keys == ["1","2","8","×","3","6","="] else { throw DeskError("算式解析失败。") }
+        try record("product",goal)
+        try await choose("在计算器中输入 128 × 36")
+        try await save("voice-product")
+        state.stop()
+    }
+
+    private func checkCalculatorControls(_ fixtures: URL? = nil) async throws {
+        guard state.access else { throw DeskError("Apxel Voice 尚无辅助功能授权，未操作窗口。") }
         let calculator = "com.apple.calculator"
         func approve(_ title: String) async throws {
             guard state.phase == .review, state.reviewLabel != "确认执行" else {
@@ -76,7 +135,11 @@ extension DeskApp {
             try await waitForResult()
             print("readback", state.message)
         }
-        state.example("打开计算器")
+        if let fixtures {
+            state.receiveVoice(try Data(contentsOf:fixtures.appendingPathComponent("calc.wav")),hint:"请帮我打开计算器。")
+        } else {
+            state.example("打开计算器")
+        }
         try await approve("打开计算器")
         guard let app = NSWorkspace.shared.frontmostApplication, app.bundleIdentifier == calculator else {
             throw DeskError("计算器不在前台。")
@@ -97,13 +160,15 @@ extension DeskApp {
             guard state.phase == .idle, app.isActive else { throw DeskError("无法读取计算器。") }
             // The diagnostic transmits only these public Calculator button names.
             let allowed = toggle + ["模式", "7", "8", "9", "百分比"]
-            let actions = try buttons().filter { allowed.contains($0.title) }.map { MiniTask.Action.press($0) }
+            var actions = try buttons().filter { allowed.contains($0.title) }.map { MiniTask.Action.press($0) }
+            if from == second { actions.reverse() }
             guard actions.count > 1, actions.contains(where: { $0.controlName == from }) else {
                 throw DeskError("没有足够的计算器按钮可供比较。")
             }
             print("buttons", actions.map(\.label))
             let goal = "点击" + from
-            state.request(try MiniTask(goal:goal, app:"计算器", actions:actions, intent:Intent.parse(goal)))
+            let audio = try fixtures.map { try Data(contentsOf:$0.appendingPathComponent(from == "显示边栏" ? "bar.wav" : "close.wav")) }
+            state.request(try MiniTask(goal:goal, app:"计算器", actions:actions, intent:Intent.parse(goal), audio:audio))
             try await approve("点击「\(from)」")
             guard try buttons().contains(where: { $0.title == to }) else {
                 throw DeskError("未核实边栏变化，请查看计算器。")
@@ -115,7 +180,12 @@ extension DeskApp {
     func check(studio:Bool) async {
         do {
             print("AX permission",state.access)
-            if CommandLine.arguments[1] == "--check-minicpm" {
+            if ["--check-voice", "--check-voice-ax"].contains(CommandLine.arguments[1]) {
+                guard CommandLine.arguments.count == 3 else { throw DeskError("缺少语音样本目录。") }
+                let fixtures = URL(fileURLWithPath:CommandLine.arguments[2])
+                if CommandLine.arguments[1] == "--check-voice" { try await checkVoice(fixtures) }
+                else { try await checkCalculatorControls(fixtures) }
+            } else if CommandLine.arguments[1] == "--check-minicpm" {
                 try await checkMiniCPM()
             } else if CommandLine.arguments[1] == "--check-minicpm-ax" {
                 try await checkCalculatorControls()

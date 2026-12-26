@@ -2,10 +2,13 @@ import AppKit
 
 @MainActor
 enum ActionCard {
-    static func jpeg(labels: [String], app: String) throws -> Data {
+    static func jpeg(labels: [String], app: String, voice: Bool = false, frame: Data? = nil) throws -> Data {
         guard (1...32).contains(labels.count) else { throw DeskError("需要 1 至 32 个备选操作。") }
-        let width = labels.count == 1 ? 368 : 720
-        let height = 56 + 44 * ((labels.count + 1) / 2)
+        let image = frame.flatMap { NSBitmapImageRep(data:$0) }
+        if frame != nil && image == nil { throw DeskError("所选画面已失效。") }
+        let width = labels.count == 1 && image == nil ? 368 : 720
+        let card = 56 + 44 * ((labels.count + 1) / 2)
+        let height = card + (image == nil ? 0 : 416)
         guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height,
             bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
             colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
@@ -36,7 +39,16 @@ enum ActionCard {
             line.draw(in: NSRect(x: rect.minX, y: floor(rect.midY - h / 2), width: rect.width, height: h), withAttributes: attrs)
         }
 
-        draw("当前应用 · \(app)", in: NSRect(x: 16, y: height - 48, width: width - 32, height: 44))
+        if let image {
+            let scale = min(704 / CGFloat(image.pixelsWide),400 / CGFloat(image.pixelsHigh))
+            let w = CGFloat(image.pixelsWide) * scale
+            let h = CGFloat(image.pixelsHigh) * scale
+            guard image.draw(in:NSRect(x:(720-w)/2, y:8, width:w, height:h)) else {
+                throw DeskError("无法合并所选画面。")
+            }
+        }
+        let header = voice ? "请根据语音只回答操作编号，无法完成答0" : "当前应用 · \(app)"
+        draw(header, in: NSRect(x: 16, y: height - 48, width: width - 32, height: 44))
         for (index, label) in labels.enumerated() {
             let x = 12 + index % 2 * 352
             let y = height - 88 - index / 2 * 44

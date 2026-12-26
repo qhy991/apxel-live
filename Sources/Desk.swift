@@ -9,6 +9,13 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
     @Published var target = "未选择应用"
     var model: String { localChat ? "Qwen3 · 本机问答" : visionStatus }
     @Published var localChat = false
+    @Published var directVoice = true
+    @Published var stopByVoice = true
+    @Published var listeningForStop = false
+    @Published var voicePreview: NSImage?
+    private var voiceTurn = false
+    private var capturingPID: pid_t?
+    var recordingDirectly: Bool { !localChat && directVoice }
     var reviewLabel: String {
         switch plan {
         case .consult, .analyze: return Inference.localVision == nil ? "发送给 Studio" : "本机推理"
@@ -38,7 +45,7 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
     private var choices = [DeskItem]()
     private var pointed: (item: DeskItem, expires: Date)?
     private enum Plan {
-        case consult(MiniTask)
+        case consult(MiniTask), calculate(Calculation)
         case launch(String, String, String?), draft(String), manipulate(DeskItem, String?), analyze(Data, String)
     }
     private var plan: Plan?
@@ -53,6 +60,11 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
             self.prompt = text
             if final { self.phase = .idle; self.send() }
         }
+        voice.recording = { [weak self] data, hint in
+            guard let self, self.phase == .listening else { return }
+            self.receiveVoice(data, hint: hint)
+        }
+        voice.monitorChanged = { [weak self] active in self?.listeningForStop = active }
         voice.failed = { [weak self] error in self?.fail(error) }
         voice.onReadEnd = { [weak self] in self?.phase = .idle }
         retarget()
@@ -64,6 +76,10 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
         access = desktop.trusted
         if app != tracked {
             pointed = nil
+            if let pid = capturingPID, pid != app.processIdentifier {
+                stop()
+                fail("录音过程中切换了应用，已丢弃本次录音。")
+            }
             if watching { endWatch() }
             if case .manipulate = plan { stop(); fail("前台应用已切换，请重新选择目标。") }
             if workingPID != nil && workingPID != app.processIdentifier { stop() }
@@ -90,6 +106,9 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
         if let picker, picker.isRunning { picker.terminate() }
         picker = nil
         voice.cancel()
+        capturingPID = nil
+        voiceTurn = false
+        voicePreview = nil
         desktop.clearHighlight()
         plan = nil
         suggestions = []
@@ -111,6 +130,9 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
         if retain { message = previous }
     }
     private func fail(_ text: String) {
+        voice.endStopMonitor()
+        voicePreview = nil
+        capturingPID = nil
         phase = .failed
         title = "未能完成"
         message = text
@@ -118,6 +140,7 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
         workingPID = nil
     }
     private func finish(_ heading: String, _ text: String) {
+        voice.endStopMonitor()
         workingPID = nil
         title = heading
         message = text
@@ -129,11 +152,56 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
         resetTurn()
         prompt = ""
         phase = .listening
-        title = "请说出指令，再点一次结束"
-        voice.listen()
+        if recordingDirectly {
+            retarget()
+            capturingPID = windowPID
+            title = "说出目标，点 ✓ 结束 · 最长 12 秒"
+            message = "确认后才会发送本条录音。可按 Esc 丢弃。"
+            voice.listenOmni()
+        } else {
+            title = "请说出指令，再点一次结束"
+            voice.listen()
+        }
+    }
+
+    func receiveVoice(_ wav: Data, hint: String) {
+        let expectedPID = capturingPID
+        capturingPID = nil
+        resetTurn()
+        prompt = ""
+        retarget()
+        guard expectedPID == nil || expectedPID == windowPID else {
+            fail("目标应用发生变化，录音已丢弃。")
+            return
+        }
+        let text = hint.trimmingCharacters(in:.whitespacesAndNewlines)
+        if Voice.isStop(text) { stop(); return }
+        guard !wav.isEmpty else { fail("没有录到声音。"); return }
+        var frame: Data?
+        if let image = context {
+            guard let cg = image.cgImage(forProposedRect:nil, context:nil, hints:nil),
+                  let jpeg = NSBitmapImageRep(cgImage:cg).representation(using:.jpeg, properties:[.compressionFactor:0.85]) else {
+                fail("无法准备所选画面。")
+                return
+            }
+            frame = jpeg
+        } else if watching {
+            fail("还没有可用的跟随画面。")
+            return
+        }
+        clearImage()
+        voiceTurn = true
+        prepare(text, frame:frame, audio:wav)
+    }
+
+    private func listenForStop() {
+        if voiceTurn && stopByVoice && !CommandLine.arguments.dropFirst().contains(where: { $0.hasPrefix("--check") }) {
+            voice.monitorStop { [weak self] in self?.stop() }
+        }
     }
 
     private func review(_ action: Plan, _ heading: String, _ detail: String) {
+        voice.endStopMonitor()
         plan = action
         validUntil = Date().addingTimeInterval(60)
         suggestions = []
@@ -146,8 +214,10 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
     func confirm() {
         guard let action = plan, phase == .review, prompt.isEmpty else { return }
         plan = nil
+        voicePreview = nil
         guard Date() <= validUntil else { fail("预览已过期，请再次发出指令。"); return }
         phase = .executing
+        listenForStop()
         if case .consult(let turn) = action { consult(turn); return }
         if case .analyze(let bytes, let question) = action {
             title = visionStatus
@@ -168,6 +238,8 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
             do {
                 try Task.checkCancellation()
                 switch action {
+                case .calculate(let calculation):
+                    try await calculate(calculation)
                 case let .launch(name, id, next):
                     let app = try await MacAction.open(id: id)
                     try Task.checkCancellation()
@@ -190,7 +262,7 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
                     guard let pid = windowPID, pid == workingPID else { throw DeskError("目标应用已改变。") }
                     let result = try await desktop.perform(item, text: text)
                     try Task.checkCancellation()
-                    finish("\(target) · 操作回读",result)
+                    finish("\(target) · 操作回读",result ?? "已请求\(text == nil ? "点击" : "输入")，未能验证结果，请查看目标窗口。")
                 case .analyze, .consult: return
                 }
             } catch { if !Task.isCancelled { fail(error.localizedDescription) } }
@@ -220,6 +292,7 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
     }
 
     private func mark(_ item: DeskItem) throws {
+        voice.endStopMonitor()
         try desktop.highlight(item)
         pointed = (item, Date().addingTimeInterval(45))
         title = "已标出「\(item.title)」"
@@ -227,7 +300,7 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
         phase = .idle
     }
 
-    private func prepare(_ query: String, frame: Data? = nil) {
+    private func prepare(_ query: String, frame: Data? = nil, audio: Data? = nil) {
         retarget()
         let intent = Intent.parse(query)
         let reference = ["点击它","点它","按下它","帮我点击它","点这里"].contains(query.trimmingCharacters(in: CharacterSet(charactersIn:"。！")))
@@ -237,15 +310,34 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
         let previous = pointed
         pointed = nil
         do {
+            if let calculation = Calculation(query) {
+                actions = [.calculate(calculation)] + Self.launchActions.filter {
+                    if case .open(_, "com.apple.calculator") = $0 { return false }
+                    return true
+                }
+                request(try MiniTask(goal:query, app:"计算器", actions:actions, intent:.chat, frame:frame, audio:audio))
+                return
+            }
             switch intent {
             case let .open(app, _, next):
                 if let next, case .type = Intent.parse(next) { goal = "打开" + app }
                 actions = Self.launchActions
-            case .chat: actions = Self.launchActions
+            case .chat:
+                actions = Self.launchActions
+                if audio != nil, let pid = windowPID, let items = try? desktop.observe(pid:pid).items {
+                    let controls = items.filter(\.canPress)
+                    if !controls.isEmpty {
+                        workingPID = pid
+                        name = target
+                        actions += controls.map { .press($0) }
+                    }
+                }
             case .draft(let text, let generate):
+                guard audio == nil else { throw DeskError("起草或新建文稿请切换到本机听写，核对文字后再执行。") }
                 if !generate { goal = "新建纯文本文稿" }
                 actions = [.note(text)]
             case .press, .type, .point, .explain:
+                if audio != nil, case .explain = intent { throw DeskError("解释画面请切换到本机听写或输入问题。") }
                 guard let pid = windowPID else { throw DeskError("请先切到目标应用。") }
                 name = target
                 workingPID = pid
@@ -269,13 +361,14 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
                     }
                 }
             }
-            let turn = try MiniTask(goal: goal, app: name, actions: actions, intent: intent, frame: frame)
+            let turn = try MiniTask(goal: goal, app: name, actions: actions, intent: intent, frame: frame, audio:audio)
             request(turn)
         } catch { fail(error.localizedDescription) }
     }
 
     func request(_ turn: MiniTask) {
         let header = Inference.localVision == nil ? "通过 Tailscale 发送给 Mac Studio？" : "在本机推理？"
+        if case .recording = turn.input { voicePreview = NSImage(data:turn.jpeg) }
         review(.consult(turn), header, turn.preview)
     }
 
@@ -289,7 +382,7 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
         title = visionStatus
         phase = .thinking
         message = "正在推理，尚未执行操作。"
-        brain.vision(turn.jpeg, question: turn.question) { [weak self] event in
+        let reply: (Inference.Update) -> Void = { [weak self] event in
             guard let self else { return }
             switch event {
             case .partial: break
@@ -300,7 +393,14 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
                     case .answer: self.finish(self.visionStatus, result)
                     case .compose: self.previewDraft(result)
                     case .choose(let actions, let intent):
+                        if result == "0" {
+                            self.finish("没有执行操作", "模型返回 0，已取消或没有匹配项。")
+                            return
+                        }
                         let index = try MiniTask.number(result, count: actions.count)
+                        if case .calculate = actions.first, index != 0 {
+                            throw DeskError("模型没有选中预览中的算式，已停止。")
+                        }
                         switch intent {
                         case .press(let name), .point(let name):
                             let requested = name.trimmingCharacters(in: CharacterSet(charactersIn: "。！？ "))
@@ -314,6 +414,10 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
                 } catch { self.fail(error.localizedDescription) }
             }
         }
+        switch turn.input {
+        case .recording(let wav): brain.voice(wav, image:turn.jpeg, receive:reply)
+        case .question(let question): brain.vision(turn.jpeg, question:question, receive:reply)
+        }
     }
 
     private func propose(_ action: MiniTask.Action, for intent: Intent, number: Int) throws {
@@ -322,7 +426,12 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
             throw DeskError("目标应用已切换，未执行。")
         }
         switch action {
+        case .calculate(let calculation):
+            let permission = access ? "" : "\n执行前请开启 Apxel Voice 的辅助功能权限。"
+            review(.calculate(calculation), "在计算器中输入 \(calculation.expression)",
+                   "\(source)\n将打开计算器，依次按 \(calculation.keys.joined(separator:" "))。会改变当前输入，不会自动清除。确认仅限本次算式。" + permission)
         case .open(let name, let id):
+            workingPID = nil
             var next: String?
             if case let .open(_, expected, follow) = intent {
                 guard id == expected else { throw DeskError("模型选择的应用与指令不符，已停止。") }
@@ -339,6 +448,46 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
             try desktop.highlight(item)
             review(.manipulate(item,text), "在 \(target) 的「\(item.title)」输入", "\(source)\n将插入下方文字，已有选区会被替换。\n\n\(text)")
         case .note(let text): previewDraft(text)
+        }
+    }
+
+    private func calculate(_ calculation: Calculation) async throws {
+        guard desktop.trusted else { throw DeskError("请在系统设置中开启 Apxel Voice 的辅助功能权限。") }
+        let app = try await MacAction.open(id:"com.apple.calculator")
+        try Task.checkCancellation()
+        frontChanged(app)
+        workingPID = app.processIdentifier
+        try await Task.sleep(for:.milliseconds(350))
+        let initial = try desktop.observe(pid:app.processIdentifier)
+        let keys = calculation.keys
+        func button(_ key: String, in snapshot: DeskSnapshot) throws -> DeskItem {
+            let items = snapshot.items.filter { calculation.matches($0, key:key) }
+            guard items.count == 1 else { throw DeskError("无法唯一定位计算器的「\(key)」，已停止。") }
+            return items[0]
+        }
+        for key in Set(keys) { _ = try button(key, in:initial) }
+        for (i,key) in keys.enumerated() {
+            try Task.checkCancellation()
+            guard app.isActive, tracked == app else { throw DeskError("计算器已离开前台。") }
+            let before = try desktop.observe(pid:app.processIdentifier)
+            guard before.sameWindow(as:initial) else { throw DeskError("计算器窗口已切换。") }
+            let item = try button(key, in:before)
+            title = "计算器 · 第 \(i+1) / \(keys.count) 步"
+            message = "正在按 \(key)    \(calculation.expression)\n按 Esc 可停止。"
+            let outcome = try await desktop.perform(item)
+            try Task.checkCancellation()
+            let after = try desktop.observe(pid:app.processIdentifier)
+            guard app.isActive, after.sameWindow(as:initial) else { throw DeskError("窗口已切换，已停止。") }
+            if key == "=" {
+                guard let result = calculation.verifiedResult(before:before, after:after) else {
+                    throw DeskError("已按等号，未能独立核实结果。请查看计算器。")
+                }
+                finish("计算器已核实", "\(calculation.expression) = \(result)")
+                return
+            }
+            guard outcome != nil || !after.changedCalculatorValues(from:before).isEmpty else {
+                throw DeskError("未能核实按键「\(key)」的效果，已停止，未重试。")
+            }
         }
     }
 

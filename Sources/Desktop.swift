@@ -4,12 +4,35 @@ import ApplicationServices
 struct DeskSnapshot {
     let title: String
     let items: [DeskItem]
+
+    func sameWindow(as previous: DeskSnapshot) -> Bool {
+        guard let a = items.first?.window, let b = previous.items.first?.window else { return false }
+        return a.app == b.app && CFEqual(a.node, b.node)
+    }
+
+    @MainActor func changedCalculatorValues(from before: DeskSnapshot) -> [(String, String)] {
+        items.compactMap { current in
+            guard current.window.app.bundleIdentifier == "com.apple.calculator", current.window.app.isActive,
+                  ["AXStaticText", "AXTextField", "AXTextArea"].contains(current.role),
+                  let old = before.items.first(where: {
+                      $0.role == current.role && $0.identifier == current.identifier && $0.window.app == current.window.app &&
+                      CFEqual($0.window.node, current.window.node) && CFEqual($0.node, current.node)
+                  }) else { return nil }
+            let previous = old.value ?? old.title
+            let shown = current.value ?? current.title
+            return shown != previous ? (previous, shown) : nil
+        }
+    }
 }
 
 struct DeskItem {
     let title: String
     let role: String
     let canPress: Bool
+    var calculatorButtonIdentifier: String? {
+        guard canPress, role == "AXButton", window.app.bundleIdentifier == "com.apple.calculator" else { return nil }
+        return identifier
+    }
     var canWrite: Bool { writeAttribute != nil }
     let rect: CGRect?
     let restriction: String?
@@ -228,7 +251,7 @@ private extension Dictionary where Key == String, Value == AnyObject {
         return (snapshot, live)
     }
 
-    func perform(_ element: DeskItem, text: String? = nil) async throws -> String {
+    func perform(_ element: DeskItem, text: String? = nil) async throws -> String? {
         func validate(_ target: DeskItem) throws {
             if let reason = target.restriction { throw ControlError(reason) }
             if let text {
@@ -283,7 +306,7 @@ private extension Dictionary where Key == String, Value == AnyObject {
                 return change
             }
         }
-        return "已请求\(text == nil ? "点击" : "输入")，未能验证结果，请查看目标窗口。"
+        return nil
     }
 
     private func readback(_ live: DeskItem, expected: String?, before: DeskSnapshot, after: DeskSnapshot) -> String? {
