@@ -9,7 +9,10 @@ enum ActionCard {
         let width = labels.count == 1 && image == nil ? 368 : 720
         let card = 56 + 44 * ((labels.count + 1) / 2)
         let height = card + (image == nil ? 0 : 416)
-        guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height,
+        // Keep short, generated voice menus within one 448 × 448 vision tile.
+        let scale = voice && image == nil && width * height > 448 * 448 && labels.count <= 16 ? 0.8 : 1.0
+        guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(Double(width) * scale),
+            pixelsHigh: Int(ceil(Double(height) * scale)),
             bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
             colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
             let context = NSGraphicsContext(bitmapImageRep: bitmap) else {
@@ -20,6 +23,7 @@ enum ActionCard {
         NSGraphicsContext.current = context
         NSColor.white.setFill()
         NSRect(origin: .zero, size: bitmap.size).fill()
+        context.cgContext.scaleBy(x: scale, y: scale)
 
         func draw(_ text: String, in rect: NSRect, number: Bool = false) {
             let line = text.split(whereSeparator: \.isWhitespace).joined(separator: " ") as NSString
