@@ -3,6 +3,13 @@ import Carbon
 import Combine
 import SwiftUI
 
+private enum Shortcut: UInt32, CaseIterable {
+    case panel = 1, hold
+    static let signature: OSType = 0x41505844
+    var keyCode: UInt32 { UInt32(self == .panel ? kVK_ANSI_L : kVK_Space) }
+    var label: String { self == .panel ? "⌃⌥L" : "⌃⌥空格" }
+}
+
 final class FloatingDesk: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
@@ -25,7 +32,8 @@ final class DeskApp: NSObject, NSApplicationDelegate {
     lazy var host = NSHostingView(rootView:PanelView(desk:state))
     private var status: NSStatusItem?
     private var updates: AnyCancellable?
-    private var key: EventHotKeyRef?
+    private var keys = [Shortcut:EventHotKeyRef]()
+    private var pressed = Set<Shortcut>()
     private var hotHandler: EventHandlerRef?
     private var monitors = [Any]()
     private var lastEscape = -2.0
@@ -58,19 +66,11 @@ final class DeskApp: NSObject, NSApplicationDelegate {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         status = item
         item.button?.image = NSImage(systemSymbolName:"waveform.badge.mic", accessibilityDescription:Desk.panelTitle)
-        item.button?.toolTip = Desk.panelTitle + "  ⌃⌥L"
         item.button?.target = self
         item.button?.action = #selector(toggle)
         item.button?.sendAction(on: [.leftMouseUp,.rightMouseUp])
         NSWorkspace.shared.notificationCenter.addObserver(self, selector:#selector(activated(_:)), name:NSWorkspace.didActivateApplicationNotification, object:nil)
-        var event = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-        InstallEventHandler(GetApplicationEventTarget(), { _, _, _ in
-            DispatchQueue.main.async { (NSApp.delegate as? DeskApp)?.toggle() }
-            return noErr
-        }, 1, &event, nil, &hotHandler)
-        let result = RegisterEventHotKey(UInt32(kVK_ANSI_L), UInt32(controlKey | optionKey),
-            EventHotKeyID(signature:0x41505844,id:1),GetApplicationEventTarget(),0,&key)
-        if result != noErr { item.button?.toolTip = Desk.panelTitle + " · 快捷键已被占用"; state.title = "快捷键已被占用，请使用菜单栏图标。" }
+        registerShortcuts()
         if let monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown,.mouseMoved], handler: { [weak self] e in
             if self?.takeover(e) == true { return nil }
             return e
@@ -79,6 +79,57 @@ final class DeskApp: NSObject, NSApplicationDelegate {
             _ = self?.takeover(e)
         }) { monitors.append(monitor) }
         show()
+    }
+
+    private func registerShortcuts() {
+        var events = [kEventHotKeyPressed,kEventHotKeyReleased].map {
+            EventTypeSpec(eventClass:OSType(kEventClassKeyboard), eventKind:UInt32($0))
+        }
+        let result = InstallEventHandler(GetApplicationEventTarget(), { _, event, _ in
+            var id = EventHotKeyID()
+            guard GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
+                                    nil, MemoryLayout<EventHotKeyID>.size, nil, &id) == noErr,
+                  id.signature == Shortcut.signature, let shortcut = Shortcut(rawValue:id.id) else {
+                return OSStatus(eventNotHandledErr)
+            }
+            let down = GetEventKind(event) == UInt32(kEventHotKeyPressed)
+            MainActor.assumeIsolated { (NSApp.delegate as? DeskApp)?.shortcut(shortcut, down:down) }
+            return noErr
+        }, events.count, &events, nil, &hotHandler)
+        var hints = [Desk.panelTitle], unavailable = [String]()
+        for shortcut in Shortcut.allCases {
+            var key: EventHotKeyRef?
+            let id = EventHotKeyID(signature:Shortcut.signature, id:shortcut.rawValue)
+            if result == noErr,
+               RegisterEventHotKey(shortcut.keyCode, UInt32(controlKey | optionKey), id, GetApplicationEventTarget(), 0, &key) == noErr,
+               let key {
+                keys[shortcut] = key
+                hints.append(shortcut.label + (shortcut == .hold ? " 按住说话" : " 显示浮窗"))
+            } else {
+                unavailable.append(shortcut.label)
+            }
+        }
+        state.holdShortcutAvailable = keys[.hold] != nil
+        if !unavailable.isEmpty {
+            let warning = unavailable.joined(separator:"、") + " 不可用，请用菜单栏图标和麦克风。"
+            hints.append(warning)
+            state.shortcutWarning = warning
+        }
+        status?.button?.toolTip = hints.joined(separator:"\n")
+    }
+
+    private func shortcut(_ key: Shortcut, down: Bool) {
+        if down {
+            guard pressed.insert(key).inserted else { return }
+            switch key {
+            case .panel: toggle()
+            case .hold:
+                show()
+                state.beginHold()
+            }
+        } else if pressed.remove(key) != nil, key == .hold {
+            state.endHold()
+        }
     }
 
     func scheduleLayout() {
@@ -104,9 +155,7 @@ final class DeskApp: NSObject, NSApplicationDelegate {
         }
     }
 
-    @objc func activated(_ event:Notification) {
-        if let app = event.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication { state.frontChanged(app) }
-    }
+    @objc func activated(_ event:Notification) { state.retarget() }
     @objc func toggle() {
         if NSApp.currentEvent?.type == .rightMouseUp {
             let menu = NSMenu()
@@ -143,7 +192,7 @@ final class DeskApp: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification:Notification) {
         state.shutdown()
-        if let key { UnregisterEventHotKey(key) }
+        for key in keys.values { UnregisterEventHotKey(key) }
         if let hotHandler { RemoveEventHandler(hotHandler) }
         for token in monitors { NSEvent.removeMonitor(token) }
     }

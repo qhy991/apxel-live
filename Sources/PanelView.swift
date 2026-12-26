@@ -65,6 +65,9 @@ struct PanelView: View {
         .environment(\.colorScheme, .dark)
         .onChange(of: desk.expanded, initial: true) { _, expanded in editing = expanded }
         .onChange(of: desk.focusTick) { editing = desk.expanded }
+        .onChange(of: desk.phase) { old, _ in
+            if old == .listening { editing = desk.expanded }
+        }
     }
 
     private var silhouette: RoundedRectangle {
@@ -101,6 +104,14 @@ struct PanelView: View {
     private var expanded: some View {
         VStack(spacing: 16) {
             header
+            if let warning = desk.shortcutWarning {
+                HStack {
+                    Label(warning, systemImage:"keyboard").foregroundStyle(Ink.gold)
+                    Spacer()
+                    icon("xmark", "关闭快捷键提示") { desk.shortcutWarning = nil }
+                }
+                .font(.system(size:12))
+            }
             if hasResult { result } else { welcome }
             composer
             if !desk.access && !desk.localChat {
@@ -169,15 +180,20 @@ struct PanelView: View {
         }
     }
 
+    private var voiceHint: String {
+        if !desk.directVoice { return "本机听写，确认后处理文字和选定画面" }
+        if desk.holdShortcutAvailable { return "按住 ⌃⌥空格说话，松开推理。点麦克风可先预览。" }
+        return "点麦克风录音，确认后交给 MiniCPM-o"
+    }
+
     private var welcome: some View {
         VStack(spacing: 12) {
             wave.frame(width: 316, height: 60)
                 .accessibilityHidden(true)
-            Text(desk.localChat ? "想问点什么？" : (desk.directVoice ? "点麦克风，说出要做的事" : "想让我帮你做什么？"))
+            Text(desk.localChat ? "想问点什么？" : (desk.directVoice ? "说出要做的事" : "想让我帮你做什么？"))
                 .font(.system(size: 19, weight: .medium))
             if !desk.localChat {
-                Text(desk.directVoice ? "一次录音最长 12 秒，确认后交给 MiniCPM-o" : "本机听写，确认后处理文字和选定画面")
-                    .font(.system(size:12)).foregroundStyle(Ink.muted)
+                Text(voiceHint).font(.system(size:12)).foregroundStyle(Ink.muted)
             }
             HStack(spacing: 8) {
                 if desk.localChat {
@@ -308,6 +324,12 @@ struct PanelView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    private var promptHint: String {
+        if desk.phase == .listening { return desk.recordingByHold ? "松开空格开始推理" : "点 ✓ 结束录音" }
+        if working && desk.phase != .observing { return "输入新指令，回车替换当前任务…" }
+        return desk.localChat || desk.context != nil ? "输入问题…" : "输入操作目标…"
+    }
+
     private var composer: some View {
         VStack(spacing: 12) {
             HStack(spacing: 10) {
@@ -322,12 +344,12 @@ struct PanelView: View {
                     }
                 }
                 if desk.phase == .listening {
-                    Text(desk.prompt.isEmpty ? "点 ✓ 结束录音" : desk.prompt).lineLimit(1)
+                    Text(desk.prompt.isEmpty ? promptHint : desk.prompt).lineLimit(1)
                         .foregroundStyle(Ink.muted)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 } else {
                     TextField("输入指令或提问", text: $desk.prompt,
-                              prompt: Text(desk.localChat || desk.context != nil ? "输入问题…" : "输入操作目标…").foregroundColor(Ink.muted))
+                              prompt: Text(promptHint).foregroundColor(Ink.muted))
                         .textFieldStyle(.plain)
                         .font(.system(size: 15))
                         .focused($editing)
@@ -389,7 +411,7 @@ struct PanelView: View {
                 .frame(width: 33, height: 33)
         }
         .buttonStyle(DeskButton(recording || desk.recordingDirectly ? .primary : .chip))
-        .disabled(working && !recording && desk.phase != .speaking)
+        .disabled(desk.phase == .observing)
         .accessibilityLabel(hint)
         .help(hint)
     }

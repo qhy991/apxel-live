@@ -15,7 +15,11 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
     @Published var listeningForStop = false
     @Published var voicePreview: NSImage?
     private var voiceTurn = false
-    private var capturingPID: pid_t?
+    private enum CaptureSource { case button, shortcut }
+    private var recording: (source: CaptureSource, pid: pid_t?)?
+    var recordingByHold: Bool { recording?.source == .shortcut }
+    @Published var holdShortcutAvailable = false
+    @Published var shortcutWarning: String?
     var recordingDirectly: Bool { !localChat && directVoice }
     var reviewLabel: String {
         switch plan {
@@ -30,7 +34,7 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
     @Published var access = false
     @Published var listeningLevel: Double = 0
     @Published var focusTick = 0
-    var canSend: Bool { !prompt.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && [.idle,.failed,.review,.speaking].contains(phase) }
+    var canSend: Bool { !prompt.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && phase != .listening && phase != .observing }
     @Published var watching = false
     private let visionStatus = "MiniCPM-o 4.5 · apxinf-metal"
     weak var panel: NSPanel?
@@ -60,9 +64,9 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
             self.prompt = text
             if final { self.phase = .idle; self.send() }
         }
-        voice.recording = { [weak self] data, hint in
+        voice.recording = { [weak self] data, hint, finish in
             guard let self, self.phase == .listening else { return }
-            self.receiveVoice(data, hint: hint)
+            self.receiveVoice(data, hint:hint, finish:finish)
         }
         voice.monitorChanged = { [weak self] active in self?.listeningForStop = active }
         voice.failed = { [weak self] error in self?.fail(error) }
@@ -76,7 +80,7 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
         access = desktop.trusted
         if app != tracked {
             pointed = nil
-            if let pid = capturingPID, pid != app.processIdentifier {
+            if let pid = recording?.pid, pid != app.processIdentifier {
                 stop()
                 fail("录音过程中切换了应用，已丢弃本次录音。")
             }
@@ -99,6 +103,10 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
     func clear() { pointed = nil; stop(); prompt = ""; message = ""; title = ""; history = []; clearImage(); focusTick += 1 }
     func example(_ text: String) { prompt = text; send() }
 
+    private func clearRecording() {
+        if recording != nil { prompt = "" }
+        recording = nil
+    }
     private func resetTurn() {
         if phase == .thinking { brain.cancel() }
         task?.cancel()
@@ -106,7 +114,7 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
         if let picker, picker.isRunning { picker.terminate() }
         picker = nil
         voice.cancel()
-        capturingPID = nil
+        clearRecording()
         voiceTurn = false
         voicePreview = nil
         desktop.clearHighlight()
@@ -132,7 +140,7 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
     private func fail(_ text: String) {
         voice.endStopMonitor()
         voicePreview = nil
-        capturingPID = nil
+        clearRecording()
         phase = .failed
         title = "未能完成"
         message = text
@@ -149,14 +157,28 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
     }
     func microphone() {
         if phase == .listening { voice.finish(); return }
+        startRecording(.button)
+    }
+
+    func beginHold() {
+        guard recordingDirectly, phase != .listening, phase != .observing, picker == nil, prompt.isEmpty else { return }
+        startRecording(.shortcut)
+    }
+
+    func endHold() {
+        guard recordingByHold else { return }
+        voice.finish(.release)
+    }
+
+    private func startRecording(_ source: CaptureSource) {
         resetTurn()
         prompt = ""
         phase = .listening
         if recordingDirectly {
             retarget()
-            capturingPID = windowPID
-            title = "说出目标，点 ✓ 结束 · 最长 12 秒"
-            message = "确认后在本机处理录音。可按 Esc 丢弃。"
+            recording = (source, windowPID)
+            title = recordingByHold ? "松开空格开始本机推理 · 最长 12 秒" : "说出目标，点 ✓ 结束 · 最长 12 秒"
+            message = recordingByHold ? "执行前会请你确认。按 Esc 丢弃录音。" : "确认后在本机处理录音。可按 Esc 丢弃。"
             voice.listenOmni()
         } else {
             title = "请说出指令，再点一次结束"
@@ -164,9 +186,8 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
         }
     }
 
-    func receiveVoice(_ wav: Data, hint: String) {
-        let expectedPID = capturingPID
-        capturingPID = nil
+    func receiveVoice(_ wav: Data, hint: String, finish: Voice.Finish = .manual) {
+        let expectedPID = recording?.pid
         resetTurn()
         prompt = ""
         retarget()
@@ -192,6 +213,9 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
         clearImage()
         voiceTurn = true
         prepare(text, frame:frame, audio:wav)
+        if finish == .release, case .consult(let turn) = plan, case .recording = turn.input {
+            confirm()
+        }
     }
 
     private func listenForStop() {
@@ -502,8 +526,8 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
         guard canSend else { return }
         let query = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         prompt = ""
-        resetTurn()
         if query == "停止" || query == "取消" { stop(); return }
+        resetTurn()
         let intent = Intent.parse(query)
         if watching && !localChat {
             switch intent {

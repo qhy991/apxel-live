@@ -76,6 +76,7 @@ private final class VoiceClip {
 
 @MainActor
 final class Voice: NSObject, AVSpeechSynthesizerDelegate {
+    enum Finish { case manual, release }
     private enum Mode {
         case dictation, omni, monitor(() -> Void)
         var monitoring: Bool {
@@ -85,6 +86,7 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate {
     }
     private var mode: Mode?
     private var clip: VoiceClip?
+    private var finishReason: Finish?
     private var hint = ""
     private var engine: AVAudioEngine?
     private var task: SFSpeechRecognitionTask?
@@ -97,7 +99,7 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate {
     var level: ((Double) -> Void)?
     var transcript: ((String, Bool) -> Void)?
     var monitorChanged: ((Bool) -> Void)?
-    var recording: ((Data, String) -> Void)?
+    var recording: ((Data, String, Finish) -> Void)?
     var failed: ((String) -> Void)?
 
     func listen() { start(.dictation) }
@@ -153,7 +155,7 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate {
                 try engine.start()
                 if monitoring { monitorChanged?(true); return }
                 timeout = Timer.scheduledTimer(withTimeInterval: clip == nil ? 40 : VoiceClip.duration, repeats: false) { [weak self] _ in
-                    Task { @MainActor in if self?.session == token { self?.finish() } }
+                    MainActor.assumeIsolated { if self?.session == token { self?.finish() } }
                 }
             } catch { fail(error.localizedDescription) }
         }
@@ -228,12 +230,10 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate {
         level?(0)
     }
 
-    func finish() {
-        guard let mode, !mode.monitoring else { return }
-        guard engine != nil else {
-            if timeout == nil { fail("录音尚未开始，请重试。") }
-            return
-        }
+    func finish(_ reason: Finish = .manual) {
+        guard let mode, !mode.monitoring, finishReason == nil else { return }
+        guard engine != nil else { fail("录音尚未开始，请重试。"); return }
+        finishReason = reason
         timeout?.invalidate()
         stopMic()
         if clip != nil && task == nil { deliverRecording(); return }
@@ -249,10 +249,10 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate {
     }
 
     private func deliverRecording() {
-        guard let clip else { return }
+        guard let clip, let finishReason else { return }
         let text = hint
         cancel()
-        do { recording?(try clip.wav(), text) }
+        do { recording?(try clip.wav(), text, finishReason) }
         catch { failed?(error.localizedDescription) }
     }
 
@@ -263,6 +263,7 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate {
         if mode?.monitoring == true { monitorChanged?(false) }
         mode = nil
         clip = nil
+        finishReason = nil
         hint = ""
         stopMic()
         task?.cancel()
