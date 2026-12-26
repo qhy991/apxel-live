@@ -43,7 +43,20 @@ extension CreatorPage {
         try chrome.attach(job.draft)
         try job.save("uploading")
         try chrome.fill(job)
-        let ready = try chrome.read(CreatorPage.composer,account:job.account,timeout:12) { (try? $0.review(job)) != nil }
+        try job.save("checking_preview")
+        var pendingCheck = ""
+        let ready = try chrome.read(CreatorPage.composer,account:job.account,timeout:12) { page in
+            do {
+                _ = try page.review(job)
+                return true
+            } catch {
+                if pendingCheck != error.localizedDescription {
+                    pendingCheck = error.localizedDescription
+                    logStep("PREVIEW pending \(pendingCheck)")
+                }
+                return false
+            }
+        }
         let suggestions=ready.labels.filter{ ["暂存离开","发布","定时发布","添加地点","获取封面建议"].contains($0) }
         var known=Set<String>()
         let options=suggestions.filter { known.insert($0).inserted }
