@@ -61,8 +61,8 @@ private struct ControlError: LocalizedError {
 }
 
 private extension AXUIElement {
-    func read(_ keys: [String]) -> [String: AnyObject] {
-        AXUIElementSetMessagingTimeout(self, 0.045)
+    func read(_ keys: [String], timeout: Float = 0.045) -> [String: AnyObject] {
+        AXUIElementSetMessagingTimeout(self, timeout)
         var values: CFArray?
         guard AXUIElementCopyMultipleAttributeValues(self, keys as CFArray, [], &values) == .success,
               let results = values as? [AnyObject] else { return [:] }
@@ -102,6 +102,10 @@ private extension AXUIElement {
 }
 
 private extension Dictionary where Key == String, Value == AnyObject {
+    var applicationWindow: AXUIElement? {
+        element("AXFocusedWindow") ?? element("AXMainWindow")
+    }
+
     func element(_ key: String) -> AXUIElement? {
         guard let raw = self[key], CFGetTypeID(raw) == AXUIElementGetTypeID() else { return nil }
         return (raw as! AXUIElement)
@@ -161,8 +165,13 @@ private extension Dictionary where Key == String, Value == AnyObject {
         let identity = (id + " " + (app.localizedName ?? "")).lowercased()
         guard !Self.sensitive.contains(where: identity.contains) else { throw ControlError("无法查看终端或敏感应用。") }
         let root = AXUIElementCreateApplication(pid)
-        let windows = root.read(["AXFocusedWindow", "AXMainWindow"])
-        guard let node = windows.element("AXFocusedWindow") ?? windows.element("AXMainWindow") else {
+        let keys = ["AXFocusedWindow", "AXMainWindow"]
+        var selected = root.read(keys).applicationWindow
+        if selected == nil, id == "com.apple.calculator", app.isActive, !app.isTerminated, trusted {
+            selected = root.read(keys, timeout: 0.18).applicationWindow
+            guard app.isActive, !app.isTerminated, trusted else { throw ComputerStale() }
+        }
+        guard let node = selected else {
             throw ControlError("没有可读取的窗口，请切回目标应用后重试。")
         }
         let info = node.read(["AXTitle", "AXMinimized", "AXPosition", "AXSize", "AXSubrole"])
@@ -176,14 +185,24 @@ private extension Dictionary where Key == String, Value == AnyObject {
     }
 
     func observe(pid: pid_t) throws -> DeskSnapshot {
-        snapshot(try window(for:pid), computer:false)
+        let target = try window(for:pid)
+        let deadline = ProcessInfo.processInfo.systemUptime + 0.45
+        let first = snapshot(target, computer:false)
+        // Calculator can initially expose only its two toolbar controls.
+        guard target.app.bundleIdentifier == "com.apple.calculator", target.app.isActive,
+              first.items.filter(\.canPress).count <= 2 else { return first }
+        try current(target)
+        guard ProcessInfo.processInfo.systemUptime < deadline else { return first }
+        let second = snapshot(target, computer:false, deadline:deadline)
+        try current(target)
+        return second
     }
 
-    private func snapshot(_ window: DeskWindow, computer: Bool) -> DeskSnapshot {
+    private func snapshot(_ window: DeskWindow, computer: Bool,
+                          deadline: TimeInterval = ProcessInfo.processInfo.systemUptime + 0.18) -> DeskSnapshot {
         let pid = window.app.processIdentifier
         let bundle = window.app.bundleIdentifier ?? ""
         let allowed = (computer ? Self.taskApps : Self.supported).contains(bundle)
-        let deadline = ProcessInfo.processInfo.systemUptime + 0.18
         var items = [DeskItem]()
         var queue = [(window.node, window.bounds, false)]
         var index = 0
