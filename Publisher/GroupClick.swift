@@ -49,7 +49,7 @@ private extension AXUIElement {
 }
 
 extension CreatorChrome {
-    func clickVerifiedControl(_ field: Field) throws {
+    @discardableResult func hoverVerifiedControl(_ field: Field) throws -> CGPoint {
         let system = AXUIElementCreateSystemWide()
         func checkedCenter() throws -> CGPoint? {
             try guardFocus()
@@ -71,16 +71,24 @@ extension CreatorChrome {
             logStep("CONTROL scroll status=\(status.rawValue)")
             point = try waitUntil(3,"控件不可见或被遮挡，未点击。",checkedCenter)
         }
-        guard let point,
-              let move = CGEvent(mouseEventSource:nil,mouseType:.mouseMoved,mouseCursorPosition:point,mouseButton:.left),
-              let down = CGEvent(mouseEventSource:nil,mouseType:.leftMouseDown,mouseCursorPosition:point,mouseButton:.left),
-              let up = CGEvent(mouseEventSource:nil,mouseType:.leftMouseUp,mouseCursorPosition:point,mouseButton:.left)
-        else { throw DeskError("无法生成点击事件。") }
-        for event in [move,down,up] { event.flags = [] }
-        for event in [down,up] { event.setIntegerValueField(.mouseEventClickState,value:1) }
+        guard let point, let move = CGEvent(mouseEventSource:nil,mouseType:.mouseMoved,mouseCursorPosition:point,mouseButton:.left)
+        else { throw DeskError("无法生成悬停事件。") }
+        move.flags = []
         move.post(tap:.cghidEventTap)
         pause(0.15)
         guard try checkedCenter() == point else { throw DeskError("控件位置发生变化，未点击。") }
+        return point
+    }
+
+    func clickVerifiedControl(_ field: Field) throws {
+        let point = try hoverVerifiedControl(field)
+        guard let down = CGEvent(mouseEventSource:nil,mouseType:.leftMouseDown,mouseCursorPosition:point,mouseButton:.left),
+              let up = CGEvent(mouseEventSource:nil,mouseType:.leftMouseUp,mouseCursorPosition:point,mouseButton:.left)
+        else { throw DeskError("无法生成点击事件。") }
+        for event in [down,up] {
+            event.flags = []
+            event.setIntegerValueField(.mouseEventClickState,value:1)
+        }
         try guardFocus()
         down.post(tap:.cghidEventTap)
         up.post(tap:.cghidEventTap)

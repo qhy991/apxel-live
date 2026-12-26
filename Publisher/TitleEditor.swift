@@ -31,6 +31,23 @@ private extension CreatorPage {
     let job: PublishJob
     let chrome: CreatorChrome
 
+    private func findEdit(in manager: CreatorPage, change: TitleRevision) throws -> Field {
+        switch try manager.titleEditControl(title:change.oldTitle) {
+        case .found(let edit): return edit
+        case .unrevealed(let title):
+            try chrome.hoverVerifiedControl(title)
+            logStep("MANAGER hovered unique original")
+            return try waitUntil(3,"悬停后仍无法在原笔记内确认编辑入口。") { () throws -> Field? in
+                guard let live = try chrome.page([CreatorPage.manager]), live.signedIn(job.account),
+                      live.managerTitleCount(change.newTitle) == 0 else {
+                    throw DeskError("悬停后笔记管理页、账号或标题发生变化。")
+                }
+                if case .found(let edit) = try live.titleEditControl(title:change.oldTitle) { return edit }
+                return nil
+            }
+        }
+    }
+
     func run(_ revision: TitleRevision) throws {
         var change = revision
         try chrome.route(CreatorPage.manager)
@@ -43,7 +60,7 @@ private extension CreatorPage {
             return
         }
         guard manager.managerTitleCount(change.newTitle) == 0 else { throw DeskError("管理页已有同名新标题。") }
-        let edit = try manager.titleEditControl(title:change.oldTitle)
+        let edit = try findEdit(in:manager,change:change)
         logStep("EDIT matched unique original role=\(edit.role)")
         try chrome.clickVerifiedControl(edit)
         var pending = ""
