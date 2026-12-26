@@ -13,7 +13,7 @@ extension DeskApp {
         print(name,host.bounds.size)
     }
     private func waitForResult() async throws {
-        for _ in 0..<1050 {
+        for _ in 0..<1250 {
             if [.idle,.review,.failed].contains(state.phase) { break }
             try await Task.sleep(for:.milliseconds(100))
         }
@@ -28,7 +28,7 @@ extension DeskApp {
         guard !state.localChat else { throw DeskError("模型配置错误") }
         print("goal",goal)
         state.example(goal)
-        guard state.phase == .review, state.reviewLabel != "确认执行" else { throw DeskError("缺少传输确认") }
+        guard state.phase == .review, state.reviewLabel == "本机推理" else { throw DeskError("缺少本机推理确认") }
         print("options",options.map(\.label))
         try await save("mini-request")
         state.confirm()
@@ -63,7 +63,7 @@ extension DeskApp {
         func record(_ name: String, _ hint: String) throws {
             let data = try Data(contentsOf: fixtures.appendingPathComponent(name + ".wav"))
             state.receiveVoice(data, hint: hint)
-            guard state.phase == .review, state.reviewLabel != "确认执行", state.voicePreview != nil else {
+            guard state.phase == .review, state.reviewLabel == "本机推理", state.voicePreview != nil else {
                 throw DeskError("未生成录音和操作预览。\(state.message)")
             }
         }
@@ -119,10 +119,10 @@ extension DeskApp {
     }
 
     private func checkCalculatorControls(_ fixtures: URL? = nil) async throws {
-        guard state.access else { throw DeskError("Apxel Voice 尚无辅助功能授权，未操作窗口。") }
+        guard state.access else { throw DeskError("Apxel Voice Local 尚无辅助功能授权，未操作窗口。") }
         let calculator = "com.apple.calculator"
         func approve(_ title: String) async throws {
-            guard state.phase == .review, state.reviewLabel != "确认执行" else {
+            guard state.phase == .review, state.reviewLabel == "本机推理" else {
                 throw DeskError("未准备好推理请求。\(state.message)")
             }
             state.confirm()
@@ -158,7 +158,6 @@ extension DeskApp {
         for (from, to) in [(first, second), (second, first)] {
             state.inspect()
             guard state.phase == .idle, app.isActive else { throw DeskError("无法读取计算器。") }
-            // The diagnostic transmits only these public Calculator button names.
             let allowed = toggle + ["模式", "7", "8", "9", "百分比"]
             var actions = try buttons().filter { allowed.contains($0.title) }.map { MiniTask.Action.press($0) }
             if from == second { actions.reverse() }
@@ -177,7 +176,7 @@ extension DeskApp {
         }
     }
 
-    func check(studio:Bool) async {
+    func check() async {
         do {
             print("AX permission",state.access)
             if ["--check-voice", "--check-voice-ax"].contains(CommandLine.arguments[1]) {
@@ -198,18 +197,17 @@ extension DeskApp {
                 print("OCR response",state.message)
                 try await save("ocr")
                 guard state.message.contains("1.41") else { throw DeskError("未读出正确数值") }
-            } else if studio {
+            } else if CommandLine.arguments[1] == "--check-image" {
                 guard CommandLine.arguments.count == 3 else { throw DeskError("缺少测试图片") }
                 state.context = try Screen.load(URL(fileURLWithPath:CommandLine.arguments[2]))
                 state.example("请看这张截图，紫色卡片上显示有几个文件？总大小是多少？请简短回答。")
-                guard state.phase == .review else { throw DeskError("缺少远端确认步骤") }
+                guard state.phase == .review, state.reviewLabel == "本机推理" else { throw DeskError("缺少本机看图确认") }
                 print("看图确认",state.title,state.message)
-                guard state.message.contains("Tailscale") == (Inference.localVision == nil) else { throw DeskError("传输提示与推理位置不一致") }
                 state.confirm()
                 try await waitForResult()
-                print("Studio", state.message)
+                print("本机看图", state.message)
                 guard state.message.contains("1.41") else { throw DeskError("未读出正确大小") }
-                try await save("studio")
+                try await save("image")
             } else {
                 try await save("welcome")
                 state.localChat = true
@@ -220,7 +218,7 @@ extension DeskApp {
                 try await save("answer")
                 state.switchMode()
                 state.example("打开计算器，然后点击7")
-                guard state.phase == .review && state.message.contains("点击7") && state.reviewLabel != "确认执行" else {
+                guard state.phase == .review && state.message.contains("点击7") && state.reviewLabel == "本机推理" else {
                     throw DeskError("缺少模型推理前确认")
                 }
                 state.stop()

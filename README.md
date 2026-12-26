@@ -1,55 +1,71 @@
-# Apxel Voice
+# Apxel Voice Local
 
-打开 `~/Applications/Apxel Voice.app`，按 **⌃⌥V** 唤起浮窗。标题栏显示模型和推理位置。旧版 Apxel Desk MiniCPM 仍使用 ⌃⌥M。两者独立安装，macOS 分别记录授权。
+打开 `~/Applications/Apxel Voice Local.app`，按 **⌃⌥L** 唤起「Apxel Voice · 本机」。标题下方显示 **MiniCPM-o 4.5 · apxinf-metal**。本版只运行本机推理。缺少本机推理组件或权重时会报错，不会转发到其他机器。另行安装的旧版「Apxel Voice」及其 ⌃⌥V 快捷键仍指向旧版本。
 
-## 第一次使用
+## 开始使用
 
-1. 点麦克风，允许麦克风访问。说「请帮我打开计算器」，再点 ✓。单条录音最长 12 秒。设备端中文语音识别可辅助生成候选项、识别算式和监听停止口令。没有听写结果时仍可用原音选择应用或可用按钮。
-2. 核对录音时长和操作卡。点缩略图可放大。点**发送给 Studio**后才发送本条录音和卡片。直接在 Studio 使用时点**本机推理**。
-3. 查看 MiniCPM-o 4.5 选中的操作，点**确认执行**。启动应用后，浮窗会检查它是否已经出现在前台。
-4. 读取控件、点击或输入需要额外授权。点**去授权**，在系统设置的**隐私与安全性 → 设备控制和数据访问**（部分系统叫**辅助功能**）中打开 **Apxel Voice**。回到计算器，点浮窗的刷新按钮更新目标。
-5. 试说「点击显示边栏」，执行后核对按钮是否已变为「隐藏边栏」。说「点击隐藏边栏」可恢复。若提示无法确认结果，请先查看目标窗口，避免重复操作。
+1. 点麦克风，允许访问麦克风。说「请帮我打开计算器」，再点 ✓。单条录音最长 12 秒。
+2. 查看操作卡，点缩略图可放大。点**本机推理**后，MiniCPM-o 会处理录音和操作卡。首次使用要加载权重，等待期间可以按 Esc 停止。
+3. 核对模型建议，点**确认执行**。浮窗会检查计算器是否已在前台。打开应用无需辅助功能权限。
+4. 若需读控件、点击或输入，点**去授权**。在「系统设置 → 隐私与安全性 → 设备控制和数据访问」（部分系统叫「辅助功能」）中开启 **Apxel Voice Local**。切回计算器并刷新目标。说「点击显示边栏」，核对高亮后执行。再说「点击隐藏边栏」可恢复。
+5. 需要用本机听写生成精确算式、输入文字或识别停止口令时，允许语音识别并准备好设备端中文听写资源。即使没有听写结果，模型仍可以直接从原始录音选择应用或可用按钮。
 
-每次预览有效 60 秒。点**取消**或**停止**、按 **Esc** 可放弃后续步骤，双击 Esc 隐藏浮窗。开启「执行期间在本机听取停止口令」后，在面板显示监听提示时可说「停一下」。停止口令仅在本机处理。已完成的操作会保留。
+每次预览有效 60 秒。点**取消**、**停止**或按 **Esc** 可放弃后续步骤，连按两次 Esc 隐藏浮窗。开启「执行期间在本机听取停止口令」后，浮窗显示监听提示时可说「停一下」。已经执行的操作会保留。
 
-## 多步任务和图片
+## 多步任务
 
-- 「打开计算器，然后标出显示边栏」会先启动应用，再读取窗口并请求模型定位控件。标注保留 45 秒，可接着说「点击它」。第二步需单独确认。
-- 「打开计算器，帮我算一下 128 乘以 36，再把结果告诉我」会把听写出的算式放进操作卡。模型选中后，核对七个按键并确认一次。请从空白计算器开始，程序不会自动清空已有输入。每一步核对前台窗口和按键，无法确认时停止。等号后的新显示值与本地验算一致才报告结果。点扬声器可开启朗读。支持两个 0 至 9999 的整数和一个四则运算符。
-- 默认不采集屏幕。导入图片、框选区域或用「… → 跟随目标窗口」后，直接语音模式会将一帧画面附在操作卡下方。确认前请检查画面和控件标签。跟随约每秒在本机刷新一次，切换应用即停止。框选和跟随需要录屏权限。
-- 若只想发送文字，请关闭「… → MiniCPM-o 直接听取录音」，或键入指令。此时可用图片问答和起草文稿。新文稿保存在 `~/Documents/Apxel Desk/`。向已有输入框插入文字会替换当前选区。直接语音模式的录音会包含口述的文字。
+- 试说「打开计算器，然后标出显示边栏」。启动应用后会重新读取窗口，再请求模型定位控件。标注保留 45 秒，可继续说「点击它」。点击前需单独确认。
+- 试说「打开计算器，帮我算一下 128 乘以 36，再把结果告诉我」。程序把听写的算式放入候选列表。模型选中后，核对七个按键并确认一次。请从空白计算器开始，程序不会自动清空已有输入。只在等号后的显示值发生变化且与本地验算一致时报告结果。支持两个 0 至 9999 的整数和一个四则运算符。点扬声器可开启朗读。
+- 默认不采集屏幕。导入图片、框选区域或启用「跟随目标窗口」后，直接语音模式会将一帧画面附在操作卡下方。框选与跟随需要录屏权限。跟随时约每秒在本机刷新，切换应用即停止。
+- 关闭「MiniCPM-o 直接听取录音」可切到本机听写。输入问题或附图提问也使用本机 MiniCPM-o。新文稿保存在 `~/Documents/Apxel Desk/`。向已有输入框插入文字会替换当前选区。
 
-## 推理与执行边界
+## 本地运行结构
 
-笔记本通过 Tailscale SSH 连到 `mac-studio6`。Studio 直接运行本机脚本。操作卡最多列出 32 个本机候选项。桌面操作只用 MiniCPM-o 4.5，模型仅能选编号。0 表示取消或没有匹配项。无效编号、目标冲突、超时和推理失败都会中止。模型输出不能直接作为命令执行。网页控件只供查看和标注。切换到本机 Qwen3 模式后仅支持问答和图片文字识别。
+Swift 只启动应用内的工作程序。语音和图片通过本机管道进入同一会话。录音采用 16 kHz 单声道 PCM。每条语音末尾加入固定的操作编号提示。本机临时目录中的音频和图像在正常处理结束后删除。每个请求的 KV 独立，权重在会话内复用。客户端空闲 90 秒释放进程。另一实例不能同时加载同一套模型。
 
-语音请求用 16 kHz 单声道 PCM 和一张 JPEG。Studio 在录音末尾附加固定的中文输出格式提示。MiniCPM-o 4.5 使用 Q4_K_M 主模型及 F16 音频、视觉编码器，前向推理由 llama.cpp Metal 和 libomni-fused 完成。apxinf-metal 的 apxinf-mlx 在 GPU 上从完整词表的 logits 选择输出 token。每轮结束清除推理缓存和临时输入文件，同一会话可复用权重。客户端空闲 90 秒关闭连接，服务端等待下一轮最多 120 秒。与其他实验共用 Metal 锁，最多排队 45 秒。文字和图片问答沿用 desk-minicpm.py。
+- **语言模型**由 `Brain/src/weights.rs` 和 `decode.rs` 使用 apxinf-metal 的 apxinf-mlx 在 Metal 上执行。逐矩阵加载 36 层 Qwen3 主干的 Q4_K_M 权重。Q4_K 重排为 32 元素分组的 4-bit 矩阵，Q6_K 保留 16 元素分组尺度。最后一个位置投影到完整词表，再用贪心解码产生 token。
+- **多模态输入**使用本地 libomni 编码 F16 音频与视觉特征。llama 模型以 vocab_only 打开，只提供分词与词表。应用不创建第二个语言模型上下文。
+- **操作边界**为本机枚举的至多 32 个候选项。只接收合法操作编号，0 表示取消。目标冲突、过期或无效响应会停止。网页控件仅可查看和标注。菜单另有用户主动选择的本机 Qwen3 问答模式，不能执行桌面操作。
 
-## 构建与自检
+## 权重和构建
 
-本机运行 `bash build.sh` 生成 `build/Apxel Voice.app`。使用 Swift、Rust、本地 Cargo 缓存和 MLX SDK。首次构建从 APXINF_ROOT 链接源码至 Brain/apxinf。重新打包会改变临时签名，可能要求重新授权。
-
-Studio 使用现有的 `~/Research/minicpm-o` 模型、llama-omni-cli 的 CMake 构建目录、融合版动态库和脚本中列出的音频资源。保留旧版服务。
+当前 Mac 的权重目录是 `~/Models/MiniCPM-o-4_5-gguf`。校验使用 OpenBMB 仓库版本 `47eeee5b877167846601d816a192f9a2ee62fc25` 的 SHA-256。已安装的应用无需联网下载。核对三个文件可运行以下命令。
 
 ```sh
-cd ~/Research/ApxelDesk
-export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
-export APXINF_ROOT="$HOME/Research/apxinf-minicpm-perf"
-export MLX_ROOT="$HOME/Research/apxinf-tts-249/devlocal/tts-review/sdk/mlx"
+(cd "$HOME/Models/MiniCPM-o-4_5-gguf" && shasum -a 256 -c - <<'SUMS'
+1237a97ee081b8abebc47aa7dad565701e8f5f904cdc92f6723ac4281bbc0932  MiniCPM-o-4_5-Q4_K_M.gguf
+d5b188ac7feaf98e17175c3f9bd14bf269301bfd187439fdaa3e3a494fc32ef7  audio/MiniCPM-o-4_5-audio-F16.gguf
+1453678cc4e4fe18de241952962e234f265cb8dda780773526103ab8ba82f421  vision/MiniCPM-o-4_5-vision-F16.gguf
+SUMS
+)
+```
+
+本机已有构建环境。重新打包时，在项目根目录运行 `bash build.sh`，产物是 `build/Apxel Voice Local.app`。应用依赖 macOS 的 `/usr/bin/python3` 和外部权重目录。辅助功能授权与签名绑定，重新签名可能需要再次授权。
+
+编译需要完整 Xcode 和 Metal 工具链、CMake 的 Unix Makefiles、Rust、本地 Cargo 依赖、MLX SDK 以及可用的 Tingting 声音。Brain/apxinf 链接指向现有 apxinf-metal 源码，本次构建的工作树基于 `8ea4e61486b66e9b95f679edc6f1f1444b387a8a`。MLX_ROOT 指向对应的 MLX SDK。编码器源码取自 tc-mb/llama.cpp-omni 的 `eefebf4e399a3cc99119cb097d6f4c9e8f329365`，本机编译步骤如下。
+
+```sh
+src="$HOME/Research/minicpm-v-ios-deploy/app/llama.cpp-omni"
+out="$HOME/Research/minicpm-o/build"
+cmake -S "$src" -B "$out" -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release \
+    -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=OFF -DLLAMA_OPENSSL=OFF \
+    -DGGML_OPENMP=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_SERVER=OFF \
+    -DLLAMA_BUILD_TOOLS=ON -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_UI=OFF
+cmake --build "$out" --target ggml-metal-lib llama-omni-cli --parallel 4
 bash build.sh
-/usr/bin/python3 Support/build_voice.py
-bash Support/make_guide.sh
-install -m 600 Support/voice.py ~/Research/minicpm-o/perf/desk-voice.py
-install -m 600 Support/vision.py ~/Research/minicpm-o/perf/desk-minicpm.py
 ```
 
-在客户端目录生成合成语音并测试。第一项自检会自动确认打开计算器，在附有冲突菜单的画面上请求日历并取消，检查拒绝指令和算式预览。第二项需要安装版辅助功能授权，只向模型提供计算器的一部分标准按钮，点击两次边栏开关并核对状态。检查各自日志末尾是否为 PASS。测试不录制麦克风，也不按数字键。
+## 离线自检
+
+下列命令在独立禁网沙盒下运行。语音自检用合成录音和固定听写提示，自动确认打开计算器，在附有冲突编号的图片上选中日历后取消，验证拒绝指令及七步算式预览。测试不录制真人声音，不按数字键。请逐项检查结果末尾的 PASS。
 
 ```sh
-app="$HOME/Applications/Apxel Voice.app"
-bash Support/voice_samples.sh build/voice-check/samples
-cd build/voice-check
-"$app/Contents/MacOS/ApxelDesk" --check-voice "$PWD/samples"
-open -n -g -W --stdout "$PWD/ax.log" "$app" --args --check-voice-ax "$PWD/samples"
-cat ax.log
+bash Support/voice_samples.sh build/offline/samples
+cd build/offline
+bin="$HOME/Applications/Apxel Voice Local.app/Contents/MacOS/ApxelDesk"
+policy='(version 1)(allow default)(deny network*)'
+/usr/bin/sandbox-exec -p "$policy" "$bin" --check-voice "$PWD/samples"
+/usr/bin/sandbox-exec -p "$policy" "$bin" --check-image "$HOME/Research/minicpm-o/catalog.png"
 ```
+
+安装版获得辅助功能权限后，可以另外运行 `--check-voice-ax` 并传入同一录音目录。它会真实点击计算器边栏开关两次并检查是否恢复。

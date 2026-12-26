@@ -76,7 +76,7 @@ struct PanelView: View {
             Button(action: desk.toggleSize) {
                 HStack(spacing: 10) {
                     Mark()
-                    Text("Apxel Voice").font(.system(size: 15, weight: .semibold))
+                    Text(Desk.panelTitle).font(.system(size: 15, weight: .semibold))
                         .fixedSize()
                     wave.frame(minWidth: 56, maxWidth: 135).frame(height: 32)
                     Text(desk.watching ? "正在跟随" : (desk.phase == .idle && !desk.title.isEmpty ? desk.title : phaseName))
@@ -89,7 +89,7 @@ struct PanelView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help("展开 Apxel Voice")
+            .help("展开 " + Desk.panelTitle)
             if desk.phase == .listening { microphone }
             if working || desk.phase == .review || desk.watching { stop }
         }
@@ -127,7 +127,7 @@ struct PanelView: View {
         HStack(spacing: 4) {
             Mark().padding(.trailing, 6)
             VStack(alignment: .leading, spacing: 2) {
-                Text("Apxel Voice").font(.system(size: 16, weight: .semibold))
+                Text(Desk.panelTitle).font(.system(size: 16, weight: .semibold))
                 Text(verbatim: desk.watching ? "跟随中 · 本机" : desk.model)
                     .font(.system(size: 11.5))
                     .foregroundStyle(Ink.muted)
@@ -154,7 +154,7 @@ struct PanelView: View {
                 Button("清空对话", systemImage: "trash", action: desk.clear)
                     .disabled(working || desk.phase == .review)
                 Divider()
-                Button("退出 Apxel Voice", systemImage: "power", action: desk.quit)
+                Button("退出 " + Desk.panelTitle, systemImage: "power", action: desk.quit)
             } label: {
                 Image(systemName: "ellipsis").frame(width: 28, height: 28).contentShape(Rectangle())
             }
@@ -176,7 +176,7 @@ struct PanelView: View {
             Text(desk.localChat ? "想问点什么？" : (desk.directVoice ? "点麦克风，说出要做的事" : "想让我帮你做什么？"))
                 .font(.system(size: 19, weight: .medium))
             if !desk.localChat {
-                Text(desk.directVoice ? "一次录音最长 12 秒，确认后交给 MiniCPM-o" : "本机听写，确认后仅发送文字和选定画面")
+                Text(desk.directVoice ? "一次录音最长 12 秒，确认后交给 MiniCPM-o" : "本机听写，确认后处理文字和选定画面")
                     .font(.system(size:12)).foregroundStyle(Ink.muted)
             }
             HStack(spacing: 8) {
@@ -245,7 +245,7 @@ struct PanelView: View {
                         }
                 }
                 .buttonStyle(.plain)
-                .help("放大检查发送给模型的画面和操作卡")
+                .help("放大查看画面和操作卡")
                 .accessibilityLabel("放大查看本次操作卡")
                 .popover(isPresented:$showCard) {
                     ScrollView { Image(nsImage:image).resizable().scaledToFit() }
@@ -382,7 +382,7 @@ struct PanelView: View {
 
     private var microphone: some View {
         let recording = desk.phase == .listening
-        let hint = recording ? "结束录音" : (desk.recordingDirectly ? "录音交给 MiniCPM-o" : "开始本机听写")
+        let hint = recording ? "结束录音" : (desk.recordingDirectly ? "在本机用 MiniCPM-o 处理录音" : "开始本机听写")
         return Button(action: desk.microphone) {
             Image(systemName: recording ? "checkmark" : "mic.fill")
                 .font(.system(size: 15, weight: .medium))

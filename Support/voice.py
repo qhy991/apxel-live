@@ -1,9 +1,8 @@
-"""MiniCPM-o 4.5 on Mac Studio. One approved audio and image pair per JSON line."""
+"""One local MiniCPM-o session for audio actions, typed commands and picture questions."""
 import base64
 import fcntl
 import io
 import json
-import os
 from pathlib import Path
 import re
 import signal
@@ -14,8 +13,9 @@ import time
 import wave
 
 
-ROOT = Path.home() / "Research/minicpm-o"
-ASSETS = Path.home() / "Research/minicpm-v-ios-deploy/app/llama.cpp-omni/tools/omni/assets"
+ASSETS = Path(__file__).resolve().parent
+ENGINE = ASSETS.parent / "MacOS/desk-voice-engine"
+WEIGHTS = Path.home() / "Models/MiniCPM-o-4_5-gguf"
 MODEL = "MiniCPM-o-4_5-Q4_K_M.gguf"
 RATE = 16000
 MAX_LINE = 16 * 1024 * 1024
@@ -23,7 +23,7 @@ MAX_LINE = 16 * 1024 * 1024
 
 def pcm(wav):
     with wave.open(io.BytesIO(wav), "rb") as source:
-        if source.getparams()[:3] != (1, 2, RATE) or not 0 < source.getnframes() <= 15 * RATE:
+        if source.getparams()[:3] != (1, 2, RATE) or not 0 < source.getnframes() <= 12 * RATE:
             raise ValueError()
         data = source.readframes(source.getnframes())
         if len(data) != 2 * source.getnframes():
@@ -44,39 +44,70 @@ class Engine:
             child.stdin.close()
             child.stdout.close()
 
-    def infer(self, directory, timeout):
+    def infer(self, request):
         warm = self.child is not None and self.child.poll() is None
-        signal.alarm(max(1, int(timeout)))
-        try:
-            if not warm:
-                self.close()
-                self.child = subprocess.Popen(
-                    [ROOT / "perf/omni/desk-voice-engine", ROOT / "MiniCPM-o-4_5-gguf"],
-                    cwd=directory, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-            child = self.child
-            child.stdin.write(os.fsencode(directory) + b"\n")
-            child.stdin.flush()
-            images, audio = 0, False
-            for line in child.stdout:
-                image = re.search(rb"OMNI_FUSED tokens=\d+ images=(\d+)", line)
-                if image:
-                    images = int(image[1])
-                if re.search(rb"user audio embedding: n_pos=[1-9]", line):
-                    audio = True
-                if line.startswith(b"DESK_RESULT "):
-                    match = re.fullmatch(rb"DESK_RESULT apxinf-mlx (\d+) (.*?)\|END\|\n", line)
-                    if not match or not images or not audio:
-                        raise RuntimeError()
-                    return match[2].decode().strip(), int(match[1]), images, warm
-            raise RuntimeError()
-        except BaseException:
+        if not warm:
             self.close()
-            raise
-        finally:
-            signal.alarm(0)
+            self.child = subprocess.Popen(
+                [ENGINE, WEIGHTS], cwd=ASSETS, stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        child = self.child
+        child.stdin.write(json.dumps(request).encode() + b"\n")
+        child.stdin.flush()
+        for line in child.stdout:
+            if line.startswith(b"DESK_RESULT "):
+                result = json.loads(line[len(b"DESK_RESULT "):])
+                if "limit" in result:
+                    return {"event": "limit", "text": "输入或回答过长，请缩短指令。本轮未执行。"}
+                if (result["layers"] != 36 or result["prefill"] <= 0 or result["images"] <= 0
+                        or result["backend"] != "apxinf-metal" or result["selector"] != "apxinf-mlx"
+                        or (result["audio_tokens"] > 0) != ("question" not in request)):
+                    raise RuntimeError()
+                result["warm"] = warm
+                return result
+            if line.startswith((b"DESK_FAILURE ", b"apxinf-metal: ")):
+                sys.stderr.buffer.write(line)
+        raise RuntimeError()
 
 
-def busy(signum, frame):
+def answer(line, engine):
+    request = json.loads(line)
+    if not isinstance(request, dict) or set(request) not in ({"audio","image"}, {"question","image"}):
+        raise ValueError()
+    image = base64.b64decode(request["image"], validate=True)
+    if not image.startswith(b"\xff\xd8\xff") or not image.endswith(b"\xff\xd9"):
+        raise ValueError()
+
+    with tempfile.TemporaryDirectory(prefix="apxel-local-") as tmp:
+        directory = Path(tmp)
+        (directory / "in_0001.jpg").write_bytes(image)
+        prompt = {"directory": tmp}
+        if "audio" in request:
+            audio = pcm(base64.b64decode(request["audio"], validate=True))
+            guide = pcm((ASSETS / "guide.wav").read_bytes())
+            (directory / "in_0000.wav").symlink_to(ASSETS / "reference.wav")
+            with wave.open(str(directory / "in_0001.wav"), "wb") as dest:
+                dest.setparams((1, 2, RATE, 0, "NONE", "not compressed"))
+                dest.writeframes(audio + bytes(2 * RATE * 150 // 1000) + guide)
+        else:
+            question = request["question"]
+            if not isinstance(question, str) or not question.strip() or len(question) > 1500:
+                raise ValueError()
+            prompt["question"] = question
+        start = time.monotonic()
+        result = engine.infer(prompt)
+        if result.get("event") == "limit":
+            return result
+        result.update(event="done", model=MODEL, audio="audio" in request,
+                      run_ms=round((time.monotonic() - start) * 1000))
+    text = result["text"].strip()
+    if not text or ("audio" in request and not re.fullmatch(r"0|[1-9][0-9]*", text)):
+        return {"event":"error","text":"MiniCPM-o 没有返回有效结果，未执行。"}
+    result["text"] = text
+    return result
+
+
+def timeout(signum, frame):
     raise TimeoutError()
 
 
@@ -84,57 +115,13 @@ def stop(signum, frame):
     raise SystemExit(128 + signum)
 
 
-def answer(line, engine):
-    request = json.loads(line)
-    audio = pcm(base64.b64decode(request["audio"], validate=True))
-    image = base64.b64decode(request["image"], validate=True)
-    if not image.startswith(b"\xff\xd8\xff") or not image.endswith(b"\xff\xd9"):
-        raise ValueError()
-    guide = pcm((ROOT / "perf/desk-voice-guide.wav").read_bytes())
-    with tempfile.TemporaryDirectory(prefix="apxel-voice-") as tmp:
-        directory = Path(tmp).resolve()
-        (directory / "tools/omni").mkdir(parents=True)
-        (directory / "tools/omni/assets").symlink_to(ASSETS)
-        (directory / "in_0000.wav").symlink_to(ROOT / "cases/omni_0000.wav")
-        (directory / "in_0001.jpg").write_bytes(image)
-        with wave.open(str(directory / "in_0001.wav"), "wb") as dest:
-            dest.setparams((1, 2, RATE, 0, "NONE", "not compressed"))
-            dest.writeframes(audio + bytes(2 * RATE * 150 // 1000) + guide)
-
-        with open("/tmp/enginetailor-metal.lock", "a") as lock:
-            start = time.monotonic()
-            signal.alarm(45)
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX)
-            finally:
-                signal.alarm(0)
-            waited = time.monotonic() - start
-            text, tokens, images, warm = engine.infer(directory, min(50, 60 - waited))
-            elapsed = time.monotonic() - start - waited
-
-    if tokens <= 0 or images <= 0:
-        raise RuntimeError()
-    if not re.fullmatch(r"0|[1-9][0-9]*", text):
-        return {"event": "error", "text": "MiniCPM-o 未返回单个操作编号，未执行。"}
-    return {"event": "done", "model": MODEL, "text": text, "audio": True,
-            "prefill": tokens, "images": images, "selector": "apxinf-mlx", "warm": warm,
-            "wait_ms": round(waited * 1000), "run_ms": round(elapsed * 1000)}
+def error(text):
+    print(json.dumps({"event":"error","text":text},ensure_ascii=False), flush=True)
 
 
-def main():
-    signal.signal(signal.SIGALRM, busy)
-    for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
-        signal.signal(sig, stop)
-    engine = Engine()
-    try:
-        serve(engine)
-    finally:
-        engine.close()
-
-
-def serve(engine):
+def serve(engine, lock):
     while True:
-        signal.alarm(120)
+        signal.alarm(100)
         try:
             line = sys.stdin.buffer.readline(MAX_LINE + 1)
         except TimeoutError:
@@ -144,19 +131,42 @@ def serve(engine):
         if not line:
             return
         if len(line) > MAX_LINE:
-            print(json.dumps({"event": "error", "text": "录音或画面过大，请缩短指令。"}), flush=True)
+            error("输入过大，请缩短指令。")
             return
+        # One model instance fits this Mac. A second app must not allocate another.
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            error("本机已有 MiniCPM-o 会话，请在原浮窗操作或稍后重试。")
+            return
+        signal.alarm(110)
         try:
             event = answer(line, engine)
-        except (TimeoutError, subprocess.TimeoutExpired):
-            event = {"event": "error", "text": "Mac Studio 正忙，请稍后再试。"}
-        except (KeyError, TypeError, ValueError, wave.Error, EOFError):
-            event = {"event": "error", "text": "无法读取录音或画面，请重新录制。"}
+        except TimeoutError:
+            error("本机 MiniCPM-o 推理超时，已停止。")
+            return
+        except (TypeError, ValueError, wave.Error, EOFError):
+            error("无法读取录音、问题或图片，请重试。")
+            return
         except Exception:
-            event = {"event": "error", "text": "MiniCPM-o 语音推理失败，未执行。"}
+            error("本机 MiniCPM-o 推理失败，请检查模型文件和可用内存。")
+            return
+        finally:
+            signal.alarm(0)
         del line
         print(json.dumps(event, ensure_ascii=False), flush=True)
 
 
 if __name__ == "__main__":
-    main()
+    signal.signal(signal.SIGALRM, timeout)
+    for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, stop)
+    if not (WEIGHTS / MODEL).is_file():
+        error("未找到 MiniCPM-o 4.5，请检查 ~/Models/MiniCPM-o-4_5-gguf。")
+        sys.exit(1)
+    engine = Engine()
+    with open(Path(tempfile.gettempdir()) / "com.apxel.Desk.VoiceLocal.lock", "a") as lock:
+        try:
+            serve(engine, lock)
+        finally:
+            engine.close()

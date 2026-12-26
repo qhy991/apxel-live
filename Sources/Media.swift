@@ -301,7 +301,7 @@ enum Screen {
 
     static func authorize() throws {
         guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else {
-            throw DeskError("需要「屏幕与系统音频录制」权限。允许后请重启 Apxel Voice，或直接导入图片。")
+            throw DeskError("需要「屏幕与系统音频录制」权限。允许后请重启 Apxel Voice Local，或直接导入图片。")
         }
     }
 

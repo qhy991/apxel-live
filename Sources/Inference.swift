@@ -17,11 +17,13 @@ final class Inference {
     private var pending: Data?
     private var response: ((Update) -> Void)?
     private var timer: Timer?
-    private enum Route { case local, vision, voice }
-    private var route = Route.local
-    private var remote: Bool { route != .local }
+    private enum Route {
+        case qwen, vision, voice
+        var usesMiniCPM: Bool { self != .qwen }
+    }
+    private var route = Route.qwen
     private var idle: Timer?
-    static var checkpoint: URL? {
+    private static var checkpoint: URL? {
         let home = FileManager.default.homeDirectoryForCurrentUser
         return ["Models/Qwen3-0.6B", "Research/checkpoints/Qwen3-0.6B-c1899de2"]
             .map { home.appendingPathComponent($0) }
@@ -29,13 +31,8 @@ final class Inference {
     }
 
     func ask(_ messages: [[String: String]], limit: Int = 320, receive: @escaping (Update) -> Void) {
-        start(["messages": messages, "max_tokens": limit], route: .local, receive: receive)
+        start(["messages": messages, "max_tokens": limit], route: .qwen, receive: receive)
     }
-
-    static let localVision: String? = {
-        let path = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Research/minicpm-o/perf/desk-minicpm.py").path
-        return FileManager.default.isReadableFile(atPath: path) ? path : nil
-    }()
 
     func vision(_ image: Data, question: String, receive: @escaping (Update) -> Void) {
         start(["image": image.base64EncodedString(), "question": question], route: .vision, receive: receive)
@@ -47,33 +44,31 @@ final class Inference {
 
     private func start(_ request: [String: Any], route: Route, receive: @escaping (Update) -> Void) {
         idle?.invalidate()
-        if response != nil || route != self.route || route == .vision || child?.isRunning != true { cancel() }
+        if response != nil || route.usesMiniCPM != self.route.usesMiniCPM || child?.isRunning != true { cancel() }
         self.route = route
         response = receive
         do {
             let data = try JSONSerialization.data(withJSONObject: request) + Data([10])
-            guard data.count < (remote ? 16 * 1024 * 1024 : 128 * 1024) else {
+            guard data.count < (route.usesMiniCPM ? 16 * 1024 * 1024 : 128 * 1024) else {
                 throw DeskError("输入过长，请缩短内容。")
             }
-            timer = Timer.scheduledTimer(withTimeInterval: remote ? 100 : 50, repeats: false) { [weak self] _ in
-                Task { @MainActor in self?.fail("等待模型超时，请重试。") }
+            timer = Timer.scheduledTimer(withTimeInterval: 120, repeats: false) { [weak self] fired in
+                MainActor.assumeIsolated {
+                    guard self?.timer === fired else { return }
+                    self?.fail("等待模型超时，请重试。")
+                }
             }
             if let input, child?.isRunning == true {
                 write(data, to: input)
                 return
             }
             let p = Process(), stdin = Pipe(), stdout = Pipe()
-            if remote {
-                let script = route == .voice ? "desk-voice.py" : "desk-minicpm.py"
-                if let base = Self.localVision {
-                    let path = URL(fileURLWithPath: base).deletingLastPathComponent().appendingPathComponent(script).path
-                    p.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-                    p.arguments = [path]
-                } else {
-                    p.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
-                    p.arguments = ["-T", "-C", "-o", "BatchMode=yes", "-o", "ConnectTimeout=16", "-o", "ClearAllForwardings=yes",
-                                   "mac-studio6", "/usr/bin/python3 ~/Research/minicpm-o/perf/" + script]
+            if route.usesMiniCPM {
+                guard let script = Bundle.main.url(forResource:"voice",withExtension:"py") else {
+                    throw DeskError("本机 MiniCPM-o 推理组件缺失，请重新安装应用。")
                 }
+                p.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+                p.arguments = ["-I", "-u", script.path]
             } else {
                 guard let root = Self.checkpoint else { throw DeskError("未找到本机模型，请检查 ~/Models/Qwen3-0.6B。") }
                 p.executableURL = Bundle.main.executableURL!.deletingLastPathComponent().appendingPathComponent("DeskBrain")
@@ -90,7 +85,7 @@ final class Inference {
                     guard let self, self.output === handle else { return }
                     if bytes.isEmpty {
                         if self.response != nil {
-                            self.fail(self.remote ? "无法连接 Mac Studio，请检查 Tailscale 和 SSH。" : "推理进程退出，请检查本机模型和可用内存。")
+                            self.fail("本机推理进程退出，请检查模型文件和可用内存。")
                         } else { self.cancel() }
                     } else { self.consume(bytes) }
                 }
@@ -99,19 +94,17 @@ final class Inference {
             output = reader
             input = stdin.fileHandleForWriting
             try p.run()
-            if remote { write(data, to: stdin.fileHandleForWriting) } else { pending = data }
+            if route.usesMiniCPM { write(data, to: stdin.fileHandleForWriting) } else { pending = data }
         } catch { fail(error.localizedDescription) }
     }
 
     private func write(_ data: Data, to file: FileHandle) {
-        let close = route == .vision
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             do {
                 try file.write(contentsOf: data)
-                if close { try file.close() }
             } catch {
                 DispatchQueue.main.async { [weak self] in
-                    if self?.input === file { self?.fail("无法发送本次推理请求。") }
+                    if self?.input === file { self?.fail("无法写入本机推理请求。") }
                 }
             }
         }
@@ -128,41 +121,42 @@ final class Inference {
             let text = event["text"] as? String ?? ""
             switch kind {
             case "ready":
-                guard !remote, let input, let data = pending else { fail("模型初始化异常。"); return }
+                guard route == .qwen, let input, let data = pending else { fail("模型初始化异常。"); return }
                 pending = nil
                 write(data, to: input)
             case "partial":
-                guard !remote else { fail("未知的 Studio 返回格式。"); return }
+                guard route == .qwen else { fail("MiniCPM-o 返回格式异常。"); return }
                 response?(.partial(text))
-            case "done":
-                if remote {
+            case "done", "limit":
+                if kind == "limit" && !route.usesMiniCPM { fail("模型返回格式无效。"); return }
+                if kind == "done" && route.usesMiniCPM {
                     guard let model = event["model"] as? String, model == "MiniCPM-o-4_5-Q4_K_M.gguf",
+                          event["layers"] as? Int == 36, let backend = event["backend"] as? String, backend == "apxinf-metal",
+                          event["selector"] as? String == "apxinf-mlx",
                           let tokens = event["prefill"] as? Int, tokens > 0,
                           let images = event["images"] as? Int, images > 0 else {
-                        fail("无法确认 MiniCPM-o 4.5 推理结果，已停止。")
+                        fail("无法确认本机 MiniCPM-o 4.5 使用 apxinf-metal，已停止。")
                         return
                     }
-                    if route == .voice {
-                        guard event["audio"] as? Bool == true, event["selector"] as? String == "apxinf-mlx" else {
-                            fail("语音推理缺少音频或动作选择结果，已停止。")
-                            return
-                        }
+                    if route == .voice && event["audio"] as? Bool != true {
+                        fail("未确认模型处理过录音，已停止。")
+                        return
                     }
                     if CommandLine.arguments.dropFirst().first?.hasPrefix("--check") == true {
-                        let wait = event["wait_ms"] as? Int ?? -1
+                        let layers = event["layers"] as? Int ?? -1
                         let run = event["run_ms"] as? Int ?? -1
-                        print("route=\(route) warm=\(event["warm"] as? Bool ?? false) model=\(model) tokens=\(tokens) images=\(images) wait_ms=\(wait) run_ms=\(run) raw=\(text.debugDescription)")
+                        print("route=\(route) backend=\(backend) worker=\(child?.processIdentifier ?? -1) warm=\(event["warm"] as? Bool ?? false) model=\(model) tokens=\(tokens) images=\(images) layers=\(layers) run_ms=\(run) raw=\(text.debugDescription)")
                     }
                 }
                 timer?.invalidate()
                 let cb = response
                 response = nil
-                if route == .vision { cancel() } else {
-                    idle = Timer.scheduledTimer(withTimeInterval: route == .voice ? 90 : 120, repeats: false) { [weak self] _ in
-                        Task { @MainActor in if self?.response == nil { self?.cancel() } }
+                idle = Timer.scheduledTimer(withTimeInterval: 90, repeats: false) { [weak self] fired in
+                    MainActor.assumeIsolated {
+                        if self?.idle === fired && self?.response == nil { self?.cancel() }
                     }
                 }
-                cb?(.done(text))
+                cb?(kind == "done" ? .done(text) : .failed(text))
             case "error": fail(text)
             default: fail("无法识别模型事件。")
             }

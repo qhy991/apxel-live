@@ -9,8 +9,8 @@ name = "DeskBrain"
 path = "src/main.rs"
 
 [lib]
-name = "desk_selector"
-path = "src/selector.rs"
+name = "desk_omni"
+path = "src/omni.rs"
 crate-type = ["staticlib"]
 
 [dependencies]

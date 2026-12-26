@@ -2,6 +2,7 @@ import SwiftUI
 enum Phase: Equatable { case idle, listening, observing, thinking, review, executing, speaking, failed }
 struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: String }
 @MainActor final class Desk: ObservableObject {
+    static let panelTitle = "Apxel Voice · 本机"
     @Published var phase: Phase = .idle
     @Published var prompt = ""
     @Published var message = ""
@@ -18,7 +19,7 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
     var recordingDirectly: Bool { !localChat && directVoice }
     var reviewLabel: String {
         switch plan {
-        case .consult, .analyze: return Inference.localVision == nil ? "发送给 Studio" : "本机推理"
+        case .consult, .analyze: return "本机推理"
         default: return "确认执行"
         }
     }
@@ -31,8 +32,7 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
     @Published var focusTick = 0
     var canSend: Bool { !prompt.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && [.idle,.failed,.review,.speaking].contains(phase) }
     @Published var watching = false
-    var visionName: String { Inference.localVision == nil ? "Mac Studio" : "本机 MiniCPM-o" }
-    var visionStatus: String { "MiniCPM-o 4.5 · " + (Inference.localVision == nil ? "Mac Studio" : "本机") }
+    private let visionStatus = "MiniCPM-o 4.5 · apxinf-metal"
     weak var panel: NSPanel?
     private let desktop = Desktop()
     private let brain = Inference()
@@ -156,7 +156,7 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
             retarget()
             capturingPID = windowPID
             title = "说出目标，点 ✓ 结束 · 最长 12 秒"
-            message = "确认后才会发送本条录音。可按 Esc 丢弃。"
+            message = "确认后在本机处理录音。可按 Esc 丢弃。"
             voice.listenOmni()
         } else {
             title = "请说出指令，再点一次结束"
@@ -367,9 +367,8 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
     }
 
     func request(_ turn: MiniTask) {
-        let header = Inference.localVision == nil ? "通过 Tailscale 发送给 Mac Studio？" : "在本机推理？"
         if case .recording = turn.input { voicePreview = NSImage(data:turn.jpeg) }
-        review(.consult(turn), header, turn.preview)
+        review(.consult(turn), "在本机推理？", turn.preview)
     }
 
     static var launchActions: [MiniTask.Action] {
@@ -427,7 +426,7 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
         }
         switch action {
         case .calculate(let calculation):
-            let permission = access ? "" : "\n执行前请开启 Apxel Voice 的辅助功能权限。"
+            let permission = access ? "" : "\n执行前请开启 Apxel Voice Local 的辅助功能权限。"
             review(.calculate(calculation), "在计算器中输入 \(calculation.expression)",
                    "\(source)\n将打开计算器，依次按 \(calculation.keys.joined(separator:" "))。会改变当前输入，不会自动清除。确认仅限本次算式。" + permission)
         case .open(let name, let id):
@@ -452,7 +451,7 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
     }
 
     private func calculate(_ calculation: Calculation) async throws {
-        guard desktop.trusted else { throw DeskError("请在系统设置中开启 Apxel Voice 的辅助功能权限。") }
+        guard desktop.trusted else { throw DeskError("请在系统设置中开启 Apxel Voice Local 的辅助功能权限。") }
         let app = try await MacAction.open(id:"com.apple.calculator")
         try Task.checkCancellation()
         frontChanged(app)
@@ -519,8 +518,7 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
             if !localChat {
                 guard let jpeg = NSBitmapImageRep(cgImage:cg).representation(using:.jpeg, properties:[.compressionFactor:0.9])
                 else { fail("无法准备图片。"); return }
-                let detail = Inference.localVision == nil ? "通过 Tailscale SSH 发送这一帧和下方问题。" : "仅在本机处理这一帧和下方问题。"
-                review(.analyze(jpeg,query), "交给\(visionName) 分析？", "\(detail)\n\n\(query)")
+                review(.analyze(jpeg,query), "在本机分析这张画面？", query)
                 return
             }
             phase = .observing
