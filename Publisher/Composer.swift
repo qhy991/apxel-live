@@ -33,8 +33,10 @@ private enum ComposerValue: String {
         }) { self = .padding }
         else if bodyCounter == nil, length == 0, placeholder == "填写标题会有更多赞哦",
                 value == placeholder { self = .placeholder }
-        else if bodyCounter == .zero, Self.isBodyHint(value),
-                placeholder == "" || placeholder == Self.bodyHint { self = .placeholder }
+        else if let bodyCounter, Self.isBodyHint(value),
+                placeholder == "" || placeholder == Self.bodyHint {
+            self = bodyCounter == .zero ? .placeholder : .unreadable
+        }
         else { self = .occupied }
     }
 }
@@ -168,6 +170,9 @@ extension CreatorChrome {
         func checkBody(_ form: CreatorPage, forPaste: Bool = false) throws -> Field {
             guard let editor = form.editor, let title = form.heading else { throw DeskError("编辑区消失。") }
             let count = counter(form,editor)
+            if ComposerValue.isBodyHint(editor.value) {
+                logStep("FORM body hint=matched counter=\(count.rawValue)")
+            }
             // A visible hint can disappear on focus. An occupied counter always vetoes the probe.
             if !ComposerValue.isBodyHint(editor.value) || count == .occupied {
                 try editor.requireBlank(bodyCounter:count)

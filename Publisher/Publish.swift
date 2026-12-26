@@ -120,7 +120,8 @@ extension CreatorPage {
                 let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
                 _ = AXIsProcessTrustedWithOptions([key:true] as CFDictionary)
                 _ = try waitUntil(600,"需要给 Apxel Publisher 开启辅助功能。尚未提交。") { AXIsProcessTrusted() ? true:nil }
-                pause(0.9)
+                logStep("ACCESS granted, waiting for System Settings before opening Chrome")
+                pause(5)
             }
             try job.save("starting_browser")
             let brain=PublisherBrain()
