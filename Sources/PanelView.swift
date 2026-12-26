@@ -216,6 +216,12 @@ struct PanelView: View {
                  desk.speak ? "关闭自动朗读" : "开启自动朗读",
                  color: desk.speak ? Ink.mint : Ink.muted) { desk.speak.toggle() }
             Menu {
+                Menu("小红书发布", systemImage: "paperplane") {
+                    Button("投递 ZIP 自动排期…", systemImage: "calendar.badge.plus", action: PublishingMenu.addArchive)
+                    Button("打开待发布文件夹", systemImage: "folder", action: PublishingMenu.showInbox)
+                    Button("查看投递记录", systemImage: "doc.text", action: PublishingMenu.showRecords)
+                }
+                Divider()
                 if !desk.computerMode {
                     Button(desk.watching ? "停止跟随窗口" : "跟随目标窗口", systemImage: "rectangle.dashed.badge.record", action: desk.toggleWatch)
                         .disabled(working || desk.phase == .review)
