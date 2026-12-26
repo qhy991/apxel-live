@@ -17,6 +17,7 @@ struct DeskItem {
     fileprivate let node: AXUIElement
     fileprivate let identifier: String
     fileprivate let value: String?
+    fileprivate let focusedSearch: Bool
     fileprivate let selection: NSRange?
     fileprivate let writeAttribute: String?
 }
@@ -43,12 +44,16 @@ private extension AXUIElement {
         return Dictionary(uniqueKeysWithValues: zip(keys, results))
     }
 
-    func children(limit: Int) -> [AXUIElement] {
-        for name in [kAXVisibleChildrenAttribute, kAXChildrenAttribute] {
+    func children(role: String, limit: Int) -> [AXUIElement] {
+        // Layout groups can expose an incomplete AXVisibleChildren projection.
+        let structural = role == "AXWindow" || role == "AXGroup" || role == "AXSplitGroup"
+        let keys = structural ? [kAXChildrenAttribute, kAXVisibleChildrenAttribute]
+                              : [kAXVisibleChildrenAttribute, kAXChildrenAttribute]
+        for name in keys {
             var result: CFArray?
             let status = AXUIElementCopyAttributeValues(self, name as CFString, 0, limit, &result)
             if status == .success { return result as? [AXUIElement] ?? [] }
-            if status != .attributeUnsupported && status != .noValue { break }
+            if status != .attributeUnsupported && status != .noValue && status != .notImplemented { break }
         }
         return []
     }
@@ -56,6 +61,12 @@ private extension AXUIElement {
     func settable(_ key: String) -> Bool {
         var allowed: DarwinBoolean = false
         return AXUIElementIsAttributeSettable(self, key as CFString, &allowed) == .success && allowed.boolValue
+    }
+
+    func dispatch(_ action: () -> AXError) -> AXError {
+        // An action can synchronously open a view and outlast the short tree-read timeout.
+        AXUIElementSetMessagingTimeout(self, 0.4)
+        return action()
     }
 
     var pressable: Bool {
@@ -157,7 +168,9 @@ private extension Dictionary where Key == String, Value == AnyObject {
             if let rect, editable || button || role == "AXStaticText" || role == "AXLink" {
                 let state = node.read(["AXValue", "AXSelectedTextRange"])
                 let value = state["AXValue"] as? String ?? (state["AXValue"] as? NSNumber)?.stringValue
-                let caption = label.first { !$0.isEmpty } ?? (editable ? (role == "AXTextArea" ? "编辑区" : "输入框") : value ?? "")
+                let search = role == "AXSearchField" || data.text("AXSubrole") == "AXSearchField"
+                let fallback = search ? "搜索框" : role == "AXTextArea" ? "编辑区" : "输入框"
+                let caption = label.first { !$0.isEmpty } ?? (editable ? fallback : value ?? "")
                 var restriction: String?
                 var owner: pid_t = 0
                 if !Self.supported.contains(window.app.bundleIdentifier ?? "") || inWeb ||
@@ -186,13 +199,14 @@ private extension Dictionary where Key == String, Value == AnyObject {
                     let item = DeskItem(title: String(caption.prefix(160)), role: role,
                         canPress: button && restriction == nil && node.pressable, rect: rect, restriction: restriction,
                         window: window, node: node, identifier: data.text("AXIdentifier"), value: value,
+                        focusedSearch: search && data["AXFocused"] as? Bool == true,
                         selection: selection, writeAttribute: write)
                     if editable && data["AXFocused"] as? Bool == true { items.insert(item, at: 0) }
                     else { items.append(item) }
                 }
             }
             if !button && !editable && role != "AXStaticText" && queue.count < 240 {
-                let children = node.children(limit: min(80, 240 - queue.count))
+                let children = node.children(role: role, limit: min(80, 240 - queue.count))
                 queue += children.map { ($0, rect ?? bounds, inWeb) }
             }
         }
@@ -236,7 +250,7 @@ private extension Dictionary where Key == String, Value == AnyObject {
         if text != nil && live.node.read(["AXFocused"])["AXFocused"] as? Bool != true {
             try Task.checkCancellation()
             guard app.isActive,
-                  AXUIElementSetAttributeValue(live.node, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success else {
+                  live.node.dispatch({ AXUIElementSetAttributeValue(live.node, kAXFocusedAttribute as CFString, kCFBooleanTrue) }) == .success else {
                 throw ControlError("无法聚焦输入框。")
             }
             try await Task.sleep(nanoseconds: 50_000_000)
@@ -250,29 +264,59 @@ private extension Dictionary where Key == String, Value == AnyObject {
             guard live.node.read(["AXFocused"])["AXFocused"] as? Bool == true else { throw ControlError("输入框已失去焦点。") }
             expected = (value as NSString).replacingCharacters(in: live.selection ?? NSRange(location: 0, length: 0), with: text)
             try Task.checkCancellation()
-            result = AXUIElementSetAttributeValue(live.node, write as CFString, text as CFString)
+            result = live.node.dispatch { AXUIElementSetAttributeValue(live.node, write as CFString, text as CFString) }
         } else {
             guard text == nil && live.canPress else { throw ControlError("控件不可用。") }
             try Task.checkCancellation()
-            result = AXUIElementPerformAction(live.node, kAXPressAction as CFString)
+            result = live.node.dispatch { AXUIElementPerformAction(live.node, kAXPressAction as CFString) }
         }
-        guard result == .success else { throw ControlError("系统未确认操作，结果未知（\(result.rawValue)），请查看目标窗口。") }
-        try await Task.sleep(nanoseconds: 160_000_000)
-        let unverified = "已请求\(text == nil ? "点击" : "输入")，未能验证结果，请查看目标窗口。"
-        guard let after = try? observe(pid: app.processIdentifier), !app.isTerminated else { return unverified }
-        let current = after.items.first { CFEqual($0.node, live.node) && CFEqual($0.window.node, live.window.node) }
-        if let expected {
-            return current?.value == expected && expected != live.value ? "已核对输入框，文字已插入。" : unverified
+        guard result == .success || result == .cannotComplete else {
+            throw ControlError("系统未确认操作，结果未知（\(result.rawValue)），请查看目标窗口。")
         }
-        if let current, let value = current.value, value != live.value {
-            return "「\(live.title)」的值已变为「\(value.prefix(100))」。"
-        }
-        for item in after.items where item.role == "AXStaticText" && CFEqual(item.window.node, live.window.node) {
-            if let old = before.items.first(where: { CFEqual($0.node, item.node) }), old.title != item.title {
-                return "点击后观察到「\(old.title)」变为「\(item.title)」。"
+
+        // A timeout does not establish non-delivery. Retry observation only.
+        for delay in [160, 280] {
+            try await Task.sleep(for: .milliseconds(delay))
+            guard app.isActive, !app.isTerminated, trusted else { break }
+            if let after = try? observe(pid: app.processIdentifier),
+               let change = readback(live, expected: expected, before: before, after: after) {
+                return change
             }
         }
-        return unverified
+        return "已请求\(text == nil ? "点击" : "输入")，未能验证结果，请查看目标窗口。"
+    }
+
+    private func readback(_ live: DeskItem, expected: String?, before: DeskSnapshot, after: DeskSnapshot) -> String? {
+        let items = after.items.filter { CFEqual($0.window.node, live.window.node) }
+        let current = items.first { CFEqual($0.node, live.node) && $0.role == live.role }
+        if let expected {
+            guard expected != live.value else { return nil }
+            if current?.value == expected { return "已核对输入框，文字已插入。" }
+            if current == nil, live.focusedSearch, let search = items.first(where: \.focusedSearch),
+               search.role == live.role, search.identifier == live.identifier, search.value == expected {
+                return "已核对搜索框，内容与预期一致。"
+            }
+            return nil
+        }
+        if let current {
+            if live.title != current.title { return "按钮已从「\(live.title)」变为「\(current.title)」。" }
+            if let value = current.value, value != live.value {
+                return "「\(live.title)」的值已变为「\(value.prefix(100))」。"
+            }
+        }
+        if !before.items.contains(where: \.focusedSearch), items.contains(where: \.focusedSearch) {
+            return "点击后搜索框已获得焦点。"
+        }
+        for item in items where item.role == "AXStaticText" {
+            guard let old = before.items.first(where: { $0.role == item.role && CFEqual($0.node, item.node) }) else { continue }
+            if old.title != item.title {
+                return "点击后观察到「\(old.title)」变为「\(item.title)」。"
+            }
+            if let value = item.value, value != old.value {
+                return "点击后观察到「\(item.title)」的值变为「\(value.prefix(100))」。"
+            }
+        }
+        return nil
     }
 
     func highlight(_ element: DeskItem) throws {
