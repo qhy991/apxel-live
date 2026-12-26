@@ -96,6 +96,7 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate {
     private var reading: AVSpeechUtterance?
     private var timeout: Timer?
     var onReadEnd: (() -> Void)?
+    var onCaptureStart: (() -> Void)?
     var level: ((Double) -> Void)?
     var transcript: ((String, Bool) -> Void)?
     var monitorChanged: ((Bool) -> Void)?
@@ -154,6 +155,7 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate {
                 self.engine = engine
                 try engine.start()
                 if monitoring { monitorChanged?(true); return }
+                onCaptureStart?()
                 timeout = Timer.scheduledTimer(withTimeInterval: clip == nil ? 40 : VoiceClip.duration, repeats: false) { [weak self] _ in
                     MainActor.assumeIsolated { if self?.session == token { self?.finish() } }
                 }
@@ -302,7 +304,7 @@ enum Screen {
 
     static func authorize() throws {
         guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else {
-            throw DeskError("需要「屏幕与系统音频录制」权限。允许后请重启 Apxel Voice Local，或直接导入图片。")
+            throw DeskError("需要「屏幕与系统音频录制」权限。允许后请重启 Apxel Live，或直接导入图片。")
         }
     }
 

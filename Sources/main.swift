@@ -6,8 +6,8 @@ import SwiftUI
 private enum Shortcut: UInt32, CaseIterable {
     case panel = 1, hold
     static let signature: OSType = 0x41505844
-    var keyCode: UInt32 { UInt32(self == .panel ? kVK_ANSI_L : kVK_Space) }
-    var label: String { self == .panel ? "⌃⌥L" : "⌃⌥空格" }
+    var keyCode: UInt32 { UInt32(self == .panel ? kVK_ANSI_J : kVK_Space) }
+    var label: String { self == .panel ? "⌃⌥J" : "⌃⌥空格" }
 }
 
 final class FloatingDesk: NSPanel {
@@ -59,7 +59,8 @@ final class DeskApp: NSObject, NSApplicationDelegate {
             DispatchQueue.main.async { self?.scheduleLayout() }
         }
         size(center:true)
-        if ["--check", "--check-ocr", "--check-image", "--check-minicpm", "--check-minicpm-ax", "--check-voice", "--check-voice-ax"].contains(mode) {
+        if ["--check", "--check-ocr", "--check-image", "--check-minicpm", "--check-minicpm-ax", "--check-voice", "--check-voice-ax", "--check-live"].contains(mode) {
+            if mode == "--check-live" { registerShortcuts() }
             Task { await check() }
             return
         }

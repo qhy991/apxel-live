@@ -44,13 +44,19 @@ class Engine:
             child.stdin.close()
             child.stdout.close()
 
+    def start(self):
+        if self.child is not None and self.child.poll() is None:
+            return
+        self.close()
+        self.child = subprocess.Popen(
+            [ENGINE, WEIGHTS], cwd=ASSETS, stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.used = False
+
     def infer(self, request):
-        warm = self.child is not None and self.child.poll() is None
-        if not warm:
-            self.close()
-            self.child = subprocess.Popen(
-                [ENGINE, WEIGHTS], cwd=ASSETS, stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.start()
+        warm = self.used
+        self.used = True
         child = self.child
         child.stdin.write(json.dumps(request).encode() + b"\n")
         child.stdin.flush()
@@ -120,6 +126,12 @@ def error(text):
 
 
 def serve(engine, lock):
+    if sys.argv[1:] == ["--preload"]:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        engine.start()
     while True:
         signal.alarm(100)
         try:

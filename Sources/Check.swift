@@ -118,8 +118,57 @@ extension DeskApp {
         state.stop()
     }
 
+    private func checkLive(_ fixtures: URL) async throws {
+        print("hold shortcut registered", state.holdShortcutAvailable, state.shortcutWarning ?? "")
+        try await save("live-welcome")
+        guard case .open(.google, nil) = Intent.parse("打开 Chrome，然后进入 Google"),
+              case .open(.google, nil) = Intent.parse("用 Chrome 打开 Google"),
+              case .open(.chrome, nil) = Intent.parse("打开 Google Chrome") else {
+            throw DeskError("未区分浏览器和网页。")
+        }
+        state.beginHold()
+        guard state.recordingByHold else { throw DeskError("按住快捷键没有进入录音状态。") }
+        state.stop()
+        state.endHold()
+        guard state.phase == .idle, !state.recordingByHold else { throw DeskError("取消后仍处理了松键。") }
+        let chrome = try Data(contentsOf: fixtures.appendingPathComponent("chrome.wav"))
+        let google = try Data(contentsOf: fixtures.appendingPathComponent("google.wav"))
+        let original = "请打开谷歌浏览器。"
+        state.receiveVoice(chrome, hint: original)
+        guard state.phase == .review, state.reviewLabel == "本机推理" else { throw DeskError("录音预览缺失。") }
+        state.confirm()
+        try await Task.sleep(for: .milliseconds(600))
+        guard state.phase == .thinking else { throw DeskError("未进入本机推理。") }
+        state.example("用 Chrome 打开 Google")
+        try await Task.sleep(for: .milliseconds(500))
+        guard state.phase == .review, state.interruptedCommand == original, state.message.contains("Google") else {
+            throw DeskError("未能用新指令替换推理任务。")
+        }
+        try await save("live-interrupt")
+        state.recallCommand()
+        state.confirm()
+        guard state.prompt == original, state.phase == .review else { throw DeskError("取回指令时触发了操作。") }
+        state.clear()
+        for (clip, hint, target) in [(chrome, original, LaunchTarget.chrome), (google, "请帮我打开 Google。", .google)] {
+            let elapsed = try await ContinuousClock().measure {
+                state.receiveVoice(clip, hint: hint, finish: .release)
+                guard state.phase == .thinking else { throw DeskError("松键没有触发推理。") }
+                try await waitForResult()
+            }
+            print("release to review", elapsed, state.title, state.message)
+            guard state.phase == .review, state.reviewLabel == "确认执行", state.title == "打开" + target.name,
+                  state.message.contains("https://www.google.com/") == (target == .google) else {
+                throw DeskError("目标或执行确认不符。")
+            }
+            if target == .google { try await save("live-google") }
+            state.stop()
+            state.confirm()
+            guard state.phase == .idle else { throw DeskError("取消后仍允许执行。") }
+        }
+    }
+
     private func checkCalculatorControls(_ fixtures: URL? = nil) async throws {
-        guard state.access else { throw DeskError("Apxel Voice Local 尚无辅助功能授权，未操作窗口。") }
+        guard state.access else { throw DeskError("Apxel Live 尚无辅助功能授权，未操作窗口。") }
         let calculator = "com.apple.calculator"
         func approve(_ title: String) async throws {
             guard state.phase == .review, state.reviewLabel == "本机推理" else {
@@ -179,7 +228,10 @@ extension DeskApp {
     func check() async {
         do {
             print("AX permission",state.access)
-            if ["--check-voice", "--check-voice-ax"].contains(CommandLine.arguments[1]) {
+            if CommandLine.arguments[1] == "--check-live" {
+                guard CommandLine.arguments.count == 3 else { throw DeskError("缺少语音样本目录。") }
+                try await checkLive(URL(fileURLWithPath:CommandLine.arguments[2]))
+            } else if ["--check-voice", "--check-voice-ax"].contains(CommandLine.arguments[1]) {
                 guard CommandLine.arguments.count == 3 else { throw DeskError("缺少语音样本目录。") }
                 let fixtures = URL(fileURLWithPath:CommandLine.arguments[2])
                 if CommandLine.arguments[1] == "--check-voice" { try await checkVoice(fixtures) }

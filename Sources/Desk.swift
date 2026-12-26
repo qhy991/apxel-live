@@ -2,9 +2,11 @@ import SwiftUI
 enum Phase: Equatable { case idle, listening, observing, thinking, review, executing, speaking, failed }
 struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: String }
 @MainActor final class Desk: ObservableObject {
-    static let panelTitle = "Apxel Voice · 本机"
+    static let panelTitle = "Apxel Live · 本机"
     @Published var phase: Phase = .idle
     @Published var prompt = ""
+    @Published private(set) var interruptedCommand: String?
+    private var activeCommand: String?
     @Published var message = ""
     @Published var title = ""
     @Published var target = "未选择应用"
@@ -59,6 +61,10 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
 
     init() {
         voice.level = { [weak self] value in self?.listeningLevel = value }
+        voice.onCaptureStart = { [weak self] in
+            guard let self, self.recordingByHold else { return }
+            self.brain.prepareVoice()
+        }
         voice.transcript = { [weak self] text, final in
             guard let self, self.phase == .listening else { return }
             self.prompt = text
@@ -100,14 +106,29 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
     func toggleSize() { expanded.toggle(); if expanded { focusTick += 1 } }
     func hide() { if phase != .idle || watching { stop() }; panel?.orderOut(nil) }
     func quit() { NSApp.terminate(nil) }
-    func clear() { pointed = nil; stop(); prompt = ""; message = ""; title = ""; history = []; clearImage(); focusTick += 1 }
+    func clear() { pointed = nil; stop(); prompt = ""; interruptedCommand = nil; message = ""; title = ""; history = []; clearImage(); focusTick += 1 }
     func example(_ text: String) { prompt = text; send() }
+
+    func recallCommand() {
+        guard let interruptedCommand, prompt.isEmpty, phase != .listening else { return }
+        prompt = interruptedCommand
+        self.interruptedCommand = nil
+        focusTick += 1
+    }
+
+    private func replaceTurn() {
+        if [.thinking, .review, .executing].contains(phase), let activeCommand {
+            interruptedCommand = activeCommand
+        }
+        resetTurn()
+    }
 
     private func clearRecording() {
         if recording != nil { prompt = "" }
         recording = nil
     }
     private func resetTurn() {
+        activeCommand = nil
         if phase == .thinking { brain.cancel() }
         task?.cancel()
         task = nil
@@ -129,6 +150,7 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
     func shutdown() { stop(); brain.cancel() }
     func stop() {
         pointed = nil
+        if recordingByHold { brain.cancel() }
         let wasExecuting = phase == .executing
         let previous = message
         let retain = phase == .thinking || phase == .speaking
@@ -171,7 +193,7 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
     }
 
     private func startRecording(_ source: CaptureSource) {
-        resetTurn()
+        replaceTurn()
         prompt = ""
         phase = .listening
         if recordingDirectly {
@@ -330,6 +352,7 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
 
     private func prepare(_ query: String, frame: Data? = nil, audio: Data? = nil) {
         retarget()
+        activeCommand = frame == nil && !query.isEmpty ? query : nil
         let intent = Intent.parse(query)
         let reference = ["点击它","点它","按下它","帮我点击它","点这里"].contains(query.trimmingCharacters(in: CharacterSet(charactersIn:"。！")))
         var goal = query
@@ -455,7 +478,7 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
         }
         switch action {
         case .calculate(let calculation):
-            let permission = access ? "" : "\n执行前请开启 Apxel Voice Local 的辅助功能权限。"
+            let permission = access ? "" : "\n执行前请开启 Apxel Live 的辅助功能权限。"
             review(.calculate(calculation), "在计算器中输入 \(calculation.expression)",
                    "\(source)\n将打开计算器，依次按 \(calculation.keys.joined(separator:" "))。会改变当前输入，不会自动清除。确认仅限本次算式。" + permission)
         case .open(let target):
@@ -483,7 +506,7 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
     }
 
     private func calculate(_ calculation: Calculation) async throws {
-        guard desktop.trusted else { throw DeskError("请在系统设置中开启 Apxel Voice Local 的辅助功能权限。") }
+        guard desktop.trusted else { throw DeskError("请在系统设置中开启 Apxel Live 的辅助功能权限。") }
         let app = try await MacAction.open(.calculator)
         try Task.checkCancellation()
         frontChanged(app)
@@ -527,7 +550,7 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
         let query = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         prompt = ""
         if query == "停止" || query == "取消" { stop(); return }
-        resetTurn()
+        replaceTurn()
         let intent = Intent.parse(query)
         if watching && !localChat {
             switch intent {

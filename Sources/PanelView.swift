@@ -113,6 +113,20 @@ struct PanelView: View {
                 .font(.system(size:12))
             }
             if hasResult { result } else { welcome }
+            if let command = desk.interruptedCommand, desk.prompt.isEmpty, desk.phase != .listening {
+                Button(action: desk.recallCommand) {
+                    HStack(spacing: 8) {
+                        Label("取回指令", systemImage: "arrow.uturn.backward").foregroundStyle(Ink.mint)
+                        Text(verbatim: command).lineLimit(1).truncationMode(.tail)
+                        Spacer(minLength: 0)
+                    }
+                    .font(.system(size: 12.5))
+                    .padding(.horizontal, 11)
+                    .frame(height: 32)
+                }
+                .buttonStyle(DeskButton(.chip))
+                .help("只将中断的文字放回输入框。已完成的步骤不会撤销。")
+            }
             composer
             if !desk.access && !desk.localChat {
                 HStack(spacing: 7) {
@@ -203,7 +217,7 @@ struct PanelView: View {
                     if desk.access { example("128 × 36", "number") }
                     else { example("打开日历", "calendar") }
                     if desk.access { example("解释这个窗口", "macwindow") }
-                    else { example("打开访达", "macwindow") }
+                    else { example("打开 Google", "globe") }
                 }
             }
             .padding(.top, 3)

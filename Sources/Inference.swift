@@ -44,6 +44,7 @@ final class Inference {
 
     private func start(_ request: [String: Any], route: Route, receive: @escaping (Update) -> Void) {
         idle?.invalidate()
+        idle = nil
         if response != nil || route.usesMiniCPM != self.route.usesMiniCPM || child?.isRunning != true { cancel() }
         self.route = route
         response = receive
@@ -62,40 +63,56 @@ final class Inference {
                 write(data, to: input)
                 return
             }
-            let p = Process(), stdin = Pipe(), stdout = Pipe()
-            if route.usesMiniCPM {
-                guard let script = Bundle.main.url(forResource:"voice",withExtension:"py") else {
-                    throw DeskError("本机 MiniCPM-o 推理组件缺失，请重新安装应用。")
-                }
-                p.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-                p.arguments = ["-I", "-u", script.path]
-            } else {
-                guard let root = Self.checkpoint else { throw DeskError("未找到本机模型，请检查 ~/Models/Qwen3-0.6B。") }
-                p.executableURL = Bundle.main.executableURL!.deletingLastPathComponent().appendingPathComponent("DeskBrain")
-                p.arguments = [root.path]
-            }
-            p.standardInput = stdin
-            p.standardOutput = stdout
-            p.standardError = FileHandle.standardError
-            let reader = stdout.fileHandleForReading
-            reader.readabilityHandler = { [weak self] handle in
-                let bytes = handle.availableData
-                if bytes.isEmpty { handle.readabilityHandler = nil }
-                DispatchQueue.main.async {
-                    guard let self, self.output === handle else { return }
-                    if bytes.isEmpty {
-                        if self.response != nil {
-                            self.fail("本机推理进程退出，请检查模型文件和可用内存。")
-                        } else { self.cancel() }
-                    } else { self.consume(bytes) }
-                }
-            }
-            child = p
-            output = reader
-            input = stdin.fileHandleForWriting
-            try p.run()
-            if route.usesMiniCPM { write(data, to: stdin.fileHandleForWriting) } else { pending = data }
+            let file = try launch(preload:false)
+            if route.usesMiniCPM { write(data, to:file) } else { pending = data }
         } catch { fail(error.localizedDescription) }
+    }
+
+    func prepareVoice() {
+        guard response == nil else { return }
+        if !route.usesMiniCPM || child?.isRunning != true {
+            cancel()
+            route = .voice
+            do { _ = try launch(preload:true) }
+            catch { cancel(); return }
+        }
+        releaseWhenIdle()
+    }
+
+    private func launch(preload: Bool) throws -> FileHandle {
+        let p = Process(), stdin = Pipe(), stdout = Pipe()
+        if route.usesMiniCPM {
+            guard let script = Bundle.main.url(forResource:"voice",withExtension:"py") else {
+                throw DeskError("本机 MiniCPM-o 推理组件缺失，请重新安装应用。")
+            }
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+            p.arguments = ["-I", "-u", script.path] + (preload ? ["--preload"] : [])
+        } else {
+            guard let root = Self.checkpoint else { throw DeskError("未找到本机模型，请检查 ~/Models/Qwen3-0.6B。") }
+            p.executableURL = Bundle.main.executableURL!.deletingLastPathComponent().appendingPathComponent("DeskBrain")
+            p.arguments = [root.path]
+        }
+        p.standardInput = stdin
+        p.standardOutput = stdout
+        p.standardError = FileHandle.standardError
+        let reader = stdout.fileHandleForReading
+        reader.readabilityHandler = { [weak self] handle in
+            let bytes = handle.availableData
+            if bytes.isEmpty { handle.readabilityHandler = nil }
+            DispatchQueue.main.async {
+                guard let self, self.output === handle else { return }
+                if bytes.isEmpty {
+                    if self.response != nil {
+                        self.fail("本机推理进程退出，请检查模型文件和可用内存。")
+                    } else { self.cancel() }
+                } else { self.consume(bytes) }
+            }
+        }
+        child = p
+        output = reader
+        input = stdin.fileHandleForWriting
+        try p.run()
+        return stdin.fileHandleForWriting
     }
 
     private func write(_ data: Data, to file: FileHandle) {
@@ -151,14 +168,19 @@ final class Inference {
                 timer?.invalidate()
                 let cb = response
                 response = nil
-                idle = Timer.scheduledTimer(withTimeInterval: 90, repeats: false) { [weak self] fired in
-                    MainActor.assumeIsolated {
-                        if self?.idle === fired && self?.response == nil { self?.cancel() }
-                    }
-                }
+                releaseWhenIdle()
                 cb?(kind == "done" ? .done(text) : .failed(text))
             case "error": fail(text)
             default: fail("无法识别模型事件。")
+            }
+        }
+    }
+
+    private func releaseWhenIdle() {
+        idle?.invalidate()
+        idle = Timer.scheduledTimer(withTimeInterval: 90, repeats: false) { [weak self] fired in
+            MainActor.assumeIsolated {
+                if self?.idle === fired && self?.response == nil { self?.cancel() }
             }
         }
     }

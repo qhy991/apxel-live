@@ -10,6 +10,8 @@ sample() {
 }
 sample calc '请帮我打开计算器。'
 sample calendar '帮我打开日历。'
+sample chrome '请打开谷歌浏览器。'
+sample google '请帮我打开 Google。'
 sample bar '请点击显示边栏。'
 sample close '请点击隐藏边栏。'
 sample stop '取消操作，不要点击任何按钮。'
