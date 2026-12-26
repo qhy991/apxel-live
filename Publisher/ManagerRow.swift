@@ -1,11 +1,26 @@
 import AppKit
 import ApplicationServices
 
-private let editNames = ["编辑", "编辑笔记"]
-private let rowActions = editNames + ["修改", "更多", "删除", "取消定时", "已定时", "定时发布", "立即发布", "数据分析"]
+enum EditLookup {
+    case found(Field)
+    case unrevealed(Field)
+}
+
+private let editNames = ["编辑","编辑笔记","修改笔记","编辑内容","修改内容","修改标题","编辑标题"]
+private let destructive = ["删除","取消定时","取消发布","立即发布","撤销定时"]
+private let scheduled = ["已定时","定时发布","待发布"]
+private let rowActions = editNames + destructive + scheduled + [
+    "修改","更多","更多操作","修改时间","修改定时时间","数据分析","仅支持在App编辑","仅支持在APP编辑"
+]
 
 private extension Field {
     var rowLabel: String { name.trimmingCharacters(in:.whitespacesAndNewlines) }
+
+    var actionLabels: [String] {
+        guard ["AXButton","AXLink","AXGroup"].contains(role) else { return [rowLabel] }
+        return [rowLabel, value, el.string("AXDescription"), el.string("AXHelp")]
+            .map { $0.trimmingCharacters(in:.whitespacesAndNewlines) }.filter { !$0.isEmpty }
+    }
 
     func showsTitle(_ title: String) -> Bool {
         if rowLabel == title { return true }
@@ -49,47 +64,81 @@ extension CreatorPage {
         location.path == Self.manager ? titleFields(title,in:items).count : 0
     }
 
-    func titleEditControl(title: String) throws -> Field {
+    func titleEditControl(title: String) throws -> EditLookup {
         guard location.path == Self.manager else { throw DeskError("当前页面不是笔记管理。") }
         let targets = titleFields(title,in:items)
         guard targets.count == 1, let anchor = targets.first else {
             logStep("MANAGER title matches=\(targets.count)")
             throw DeskError("笔记管理中未能唯一匹配原题。")
         }
-        var node = anchor.el
-        var controls = [String]()
+        var titleBranch = [anchor]
+        var row = [Field]()
+        var boundary = "root"
         for _ in 0..<42 {
-            guard let owner = node.element("AXParent"), !CFEqual(owner,root),
+            guard let owner = titleBranch.last?.el.element("AXParent"), !CFEqual(owner,root),
                   !["AXList","AXTable","AXWebArea"].contains(owner.role) else { break }
-            let row = Field.tree(owner)
-            let dates = row.filter { $0.role == "AXStaticText" && $0.rowLabel.contains(#/[0-9]{4}-[0-9]{2}-[0-9]{2}/#) }
-            guard dates.count <= 1, !row.dropFirst().contains(where:{ ["AXRow","AXListItem"].contains($0.role) }),
-                  titleFields(title,in:row).count == 1 else { break }
-            let actions = row.filter { rowActions.contains($0.rowLabel) }
-            controls = actions.map { "\($0.role)/\($0.rowLabel)" }
-            let edits = actions.filter { editNames.contains($0.rowLabel) && ["AXButton","AXLink","AXStaticText","AXGroup"].contains($0.role) }
-            if !edits.isEmpty {
-                let unique = edits.filter { item in
-                    guard let parent = item.el.element("AXParent") else { return false }
-                    return !edits.contains { CFEqual($0.el,parent) }
-                }
-                guard unique.count == 1, let edit = unique.first else { break }
-                var action = edit
-                while !CFEqual(action.el,owner) {
-                    guard action.enabled, !["删除","取消定时","立即发布"].contains(where:{ action.caption.contains($0) }),
-                          !["AXButton","AXLink"].contains(action.role) || editNames.contains(action.rowLabel),
-                          let parent = action.el.element("AXParent"),
-                          let container = row.first(where:{ CFEqual($0.el,parent) }) else {
-                        throw DeskError("编辑按钮所属控件不明确或不可用。")
-                    }
-                    action = container
-                }
-                return edit
-            }
-            if ["AXListItem","AXRow"].contains(owner.role) || actions.contains(where:{ ["删除","取消定时","立即发布"].contains($0.rowLabel) }) { break }
-            node = owner
+            let fields = Field.tree(owner)
+            let matches = titleFields(title,in:fields)
+            guard let parent = fields.first, !fields.dropFirst().contains(where:{ ["AXRow","AXListItem"].contains($0.role) }),
+                  matches.count == 1, CFEqual(matches[0].el,anchor.el) else { boundary = "list"; break }
+            let text = fields.filter { $0.role == "AXStaticText" }.map(\.rowLabel)
+            let dates = text.filter { $0.contains(#/[0-9]{4}-[0-9]{2}-[0-9]{2}/#) }
+            let statuses = text.filter { scheduled.contains($0) }
+            guard dates.count <= 1, statuses.count <= 1 else { boundary = "multiple"; break }
+            let isRow = ["AXListItem","AXRow"].contains(owner.role)
+            titleBranch.append(parent)
+            if isRow || !dates.isEmpty || !statuses.isEmpty { row = fields }
+            if isRow || fields.contains(where:{ destructive.contains($0.rowLabel) }) { boundary = "row"; break }
         }
-        logStep("MANAGER titleRole=\(anchor.role) actions=" + controls.prefix(12).joined(separator:" "))
-        throw DeskError("无法在目标笔记内唯一识别编辑入口。")
+        var controls = [String]()
+        var edits = [Field]()
+        for field in row {
+            let labels = field.actionLabels
+            if let name = labels.first(where:rowActions.contains) {
+                controls.append("\(field.role)/\(name)" + (field.enabled ? "" : "/disabled"))
+            } else if ["AXButton","AXLink","AXMenuButton","AXPopUpButton"].contains(field.role) {
+                controls.append("\(field.role)/" + (labels.isEmpty ? "unnamed" : "other"))
+            }
+            guard ["AXButton","AXLink","AXStaticText","AXGroup"].contains(field.role),
+                  labels.contains(where:editNames.contains) else { continue }
+            guard labels.allSatisfy(editNames.contains), field.enabled,
+                  !titleBranch.contains(where:{ CFEqual($0.el,field.el) }) else {
+                throw DeskError("编辑入口的名称冲突或不可用。")
+            }
+            edits.append(field)
+        }
+        let unique = edits.filter { item in
+            guard let parent = item.el.element("AXParent") else { return true }
+            return !edits.contains { CFEqual($0.el,parent) }
+        }
+        guard !unique.isEmpty else {
+            logStep("MANAGER titleRole=\(anchor.role) boundary=\(boundary) fields=\(row.count) actions=" + controls.prefix(18).joined(separator:" "))
+            return .unrevealed(anchor)
+        }
+        guard unique.count == 1, let edit = unique.first, let owner = row.first else {
+            throw DeskError("目标笔记含有多个编辑入口。")
+        }
+        guard Field.tree(edit.el).dropFirst().allSatisfy({ child in
+            ["AXStaticText","AXGroup","AXImage"].contains(child.role) &&
+                child.actionLabels.allSatisfy({ $0.isEmpty || editNames.contains($0) })
+        }) else { throw DeskError("编辑入口包含其他操作。") }
+        var action = edit
+        for _ in 0..<42 {
+            let labels = action.actionLabels
+            guard action.enabled, !destructive.contains(where:{ action.caption.contains($0) }),
+                  !labels.contains(where:{ label in destructive.contains(where:label.contains) }),
+                  !["AXButton","AXLink"].contains(action.role) || edits.contains(where:{ CFEqual($0.el,action.el) })
+            else { break }
+            if CFEqual(action.el,owner.el) { return .found(edit) }
+            if !CFEqual(action.el,edit.el), !titleBranch.contains(where:{ CFEqual($0.el,action.el) }),
+               Field.tree(action.el).dropFirst().contains(where:{ field in
+                   ["AXStaticText","AXHeading"].contains(field.role) && !field.rowLabel.isEmpty &&
+                       (scheduled.contains(field.rowLabel) || !rowActions.contains(field.rowLabel))
+               }) { break }
+            guard let parent = action.el.element("AXParent"),
+                  let container = row.first(where:{ CFEqual($0.el,parent) }) else { break }
+            action = container
+        }
+        throw DeskError("编辑按钮所属控件不明确或不可用。")
     }
 }
