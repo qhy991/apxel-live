@@ -78,7 +78,7 @@ private final class VoiceClip {
 final class Voice: NSObject, AVSpeechSynthesizerDelegate {
     enum Finish { case manual, release }
     private enum Mode {
-        case dictation, omni, monitor(() -> Void)
+        case dictation, omni, monitor(() -> Void, (() -> Void)?), revision
         var monitoring: Bool {
             if case .monitor = self { return true }
             return false
@@ -106,10 +106,10 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate {
     func listen() { start(.dictation) }
     func listenOmni() { start(.omni) }
 
-    func monitorStop(_ stop: @escaping () -> Void) {
+    func monitorStop(_ stop: @escaping () -> Void, change: (() -> Void)? = nil) {
         guard mode == nil, reading == nil, AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
               SFSpeechRecognizer.authorizationStatus() == .authorized else { return }
-        start(.monitor(stop))
+        start(.monitor(stop, change))
     }
 
     func endStopMonitor() {
@@ -189,14 +189,42 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate {
         return ["停止", "停一下", "停下", "取消", "别点了", "暂停", "stop"].contains(where:phrase.hasSuffix)
     }
 
+    static func changedGoal(_ text: String) -> String? {
+        let separators = CharacterSet.punctuationCharacters.union(.whitespacesAndNewlines)
+        let phrase = text.trimmingCharacters(in:separators)
+        guard let prefix = ["更改任务", "改成", "换成"].first(where: phrase.hasPrefix) else { return nil }
+        return String(phrase.dropFirst(prefix.count)).trimmingCharacters(in:separators)
+    }
+
     private func recognized(_ text: String?, final: Bool, failed: Bool) {
         switch mode {
-        case .monitor(let stop):
+        case let .monitor(stop, change):
             if Self.isStop(text ?? "") {
                 cancel()
                 stop()
+            } else if let change, let text, Self.changedGoal(text) != nil {
+                mode = .revision
+                monitorChanged?(false)
+                change()
+                recognized(text, final:final, failed:failed)
             } else if failed { cancel() }
-            else if final { start(.monitor(stop)) }
+            else if final { start(.monitor(stop, change)) }
+        case .revision:
+            guard !failed, let text, let next = Self.changedGoal(text) else {
+                fail("任务已暂停，请输入完整的新目标。")
+                return
+            }
+            if final {
+                guard !next.isEmpty else { fail("任务已暂停，未听到新目标。"); return }
+                cancel()
+            } else if finishReason == nil {
+                timeout?.invalidate()
+                let token = session
+                timeout = Timer.scheduledTimer(withTimeInterval: 1.6, repeats:false) { [weak self] _ in
+                    MainActor.assumeIsolated { if self?.session == token { self?.finish() } }
+                }
+            }
+            transcript?(next, final)
         case .omni:
             if let text, !text.isEmpty {
                 hint = text

@@ -59,6 +59,10 @@ final class DeskApp: NSObject, NSApplicationDelegate {
             DispatchQueue.main.async { self?.scheduleLayout() }
         }
         size(center:true)
+        if mode.hasPrefix("--check-computer") {
+            Task { await checkComputer() }
+            return
+        }
         if ["--check", "--check-ocr", "--check-image", "--check-minicpm", "--check-minicpm-ax", "--check-voice", "--check-voice-ax", "--check-live"].contains(mode) {
             if mode == "--check-live" { registerShortcuts() }
             Task { await check() }
@@ -72,11 +76,13 @@ final class DeskApp: NSObject, NSApplicationDelegate {
         item.button?.sendAction(on: [.leftMouseUp,.rightMouseUp])
         NSWorkspace.shared.notificationCenter.addObserver(self, selector:#selector(activated(_:)), name:NSWorkspace.didActivateApplicationNotification, object:nil)
         registerShortcuts()
-        if let monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown,.mouseMoved], handler: { [weak self] e in
+        let inputs: NSEvent.EventTypeMask = [.keyDown, .mouseMoved, .leftMouseDown, .rightMouseDown,
+                                              .otherMouseDown, .scrollWheel, .leftMouseDragged]
+        if let monitor = NSEvent.addLocalMonitorForEvents(matching: inputs, handler: { [weak self] e in
             if self?.takeover(e) == true { return nil }
             return e
         }) { monitors.append(monitor) }
-        if let monitor = NSEvent.addGlobalMonitorForEvents(matching: [.keyDown,.mouseMoved], handler: { [weak self] e in
+        if let monitor = NSEvent.addGlobalMonitorForEvents(matching: inputs, handler: { [weak self] e in
             _ = self?.takeover(e)
         }) { monitors.append(monitor) }
         show()
@@ -178,15 +184,23 @@ final class DeskApp: NSObject, NSApplicationDelegate {
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag:Bool) -> Bool { show(); return true }
     private func takeover(_ e:NSEvent) -> Bool {
         guard panel.isVisible || state.watching else { return false }
+        if e.cgEvent?.getIntegerValueField(.eventSourceUserData) == 0x4150584C {
+            lastMotion = nil
+            return false
+        }
         if e.type == .mouseMoved {
             let point = NSEvent.mouseLocation
             defer { lastMotion = point }
-            if state.phase == .executing, let before = lastMotion, hypot(point.x-before.x,point.y-before.y) > 5 { state.stop() }
-        } else if e.keyCode == kVK_Escape, !e.isARepeat {
+            if state.phase == .executing && (hypot(e.deltaX,e.deltaY) > 5 ||
+                    lastMotion.map({ hypot(point.x-$0.x,point.y-$0.y) > 5 }) == true) { state.stop() }
+        } else if e.type == .keyDown, e.keyCode == kVK_Escape, !e.isARepeat {
             if e.timestamp - lastEscape <= 0.7 { state.hide() }
             else { state.stop() }
             lastEscape = e.timestamp
             return true
+        } else if state.computerMode, state.phase == .executing,
+                  e.type == .keyDown || e.window !== panel {
+            state.stop()
         }
         return false
     }
