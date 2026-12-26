@@ -1,29 +1,51 @@
 import AppKit
 import ApplicationServices
 
+private enum BodyCounter: String {
+    case missing, zero, occupied
+
+    init(_ labels: [String]) {
+        self = .missing
+        // Chrome may expose the numerator, slash and limit as separate static labels.
+        let text = labels.map { $0.trimmingCharacters(in:.whitespacesAndNewlines) }.joined(separator:"\n")
+        for match in text.matches(of: #/(?m)^([0-9]+)\s*/\s*1000$/#) {
+            guard match.1 == "0" else { self = .occupied; return }
+            self = .zero
+        }
+    }
+}
+
 private enum ComposerValue: String {
     case empty, padding, placeholder, occupied, unreadable
 
-    init(_ value: String?, length: Int?, placeholder: String?, expected: String) {
+    static let bodyHint = "输入正文描述，真诚有价值的分享予人温暖"
+    static func isBodyHint(_ value: String) -> Bool {
+        value == bodyHint || value == bodyHint + "\n" || value == bodyHint + "\r\n"
+    }
+
+    init(_ value: String?, length: Int?, placeholder: String?, bodyCounter: BodyCounter?) {
         guard let value else { self = .unreadable; return }
         if let length, length < 0 || length > value.utf16.count { self = .unreadable; return }
+        if bodyCounter == .occupied { self = .occupied; return }
         if value.isEmpty { self = .empty }
         else if value.unicodeScalars.allSatisfy({
             $0.properties.isWhitespace || $0 == "\u{200b}" || $0 == "\u{feff}" || $0 == "\u{2060}"
         }) { self = .padding }
-        else if length == 0, placeholder == expected, value == expected { self = .placeholder }
+        else if bodyCounter == nil, length == 0, placeholder == "填写标题会有更多赞哦",
+                value == placeholder { self = .placeholder }
+        else if bodyCounter == .zero, Self.isBodyHint(value),
+                placeholder == "" || placeholder == Self.bodyHint { self = .placeholder }
         else { self = .occupied }
     }
 }
 
 private extension Field {
-    func requireBlank() throws {
+    func requireBlank(bodyCounter: BodyCounter = .missing) throws {
         let title = role == "AXTextField"
-        let expected = title ? "填写标题会有更多赞哦" : "输入正文描述，真诚有价值的分享予人温暖"
         let length = (el.attr("AXNumberOfCharacters") as? NSNumber)?.intValue
         let live = el.attr("AXValue") as? String
-        let state = ComposerValue(live, length:length, placeholder:placeholder, expected:expected)
-        logStep("FORM \(title ? "title" : "body") state=\(state.rawValue) utf16=\(live?.utf16.count ?? -1) chars=\(length ?? -1)")
+        let state = ComposerValue(live, length:length, placeholder:placeholder, bodyCounter:title ? nil : bodyCounter)
+        logStep("FORM \(title ? "title" : "body") state=\(state.rawValue) utf16=\(live?.utf16.count ?? -1) chars=\(length ?? -1) counter=\(title ? "-" : bodyCounter.rawValue)")
         switch state {
         case .empty, .padding, .placeholder: return
         case .occupied: throw DeskError(title ? "草稿已有标题，停止。" : "草稿已有正文，停止。")
@@ -137,9 +159,32 @@ extension CreatorChrome {
         }
         let initial = try read(CreatorPage.composer,account:job.account,timeout:60,until:uploaded)
         logStep("UPLOAD count=\(d.images.count)")
+        func counter(_ page: CreatorPage, _ editor: Field) -> BodyCounter {
+            let nearby = page.items.drop(while:{ !CFEqual($0.el,editor.el) }).dropFirst().prefix {
+                $0.role != "AXTextField" && $0.role != "AXTextArea" && $0.name != "笔记预览"
+            }
+            return BodyCounter(nearby.filter { $0.role == "AXStaticText" }.map(\.name))
+        }
+        func checkBody(_ form: CreatorPage, forPaste: Bool = false) throws -> Field {
+            guard let editor = form.editor, let title = form.heading else { throw DeskError("编辑区消失。") }
+            let count = counter(form,editor)
+            // A visible hint can disappear on focus. An occupied counter always vetoes the probe.
+            if !ComposerValue.isBodyHint(editor.value) || count == .occupied {
+                try editor.requireBlank(bodyCounter:count)
+                if !forPaste { return title }
+            }
+            try guardFocus()
+            try editor.el.put("AXFocused",kCFBooleanTrue)
+            pause(0.25)
+            guard let live = try page([CreatorPage.composer]), live.signedIn(job.account), uploaded(live),
+                  let heading = live.heading, heading.value == title.value, let body = live.editor, CFEqual(body.el,editor.el)
+            else { throw DeskError("草稿或编辑区发生变化，停止。") }
+            try body.requireBlank(bodyCounter:counter(live,body))
+            guard let f = focused, CFEqual(f,editor.el) else { throw DeskError("正文区域未获得焦点。") }
+            return heading
+        }
         func requireEmptyForm(_ page: CreatorPage) throws -> Field {
-            guard let title = page.heading, let editor = page.editor else { throw DeskError("编辑区消失。") }
-            try editor.requireBlank()
+            let title = try checkBody(page)
             try title.requireBlank()
             return title
         }
@@ -152,15 +197,7 @@ extension CreatorChrome {
         let ready = try read(CreatorPage.composer,account:job.account,timeout:5) {
             uploaded($0) && $0.heading?.value == d.title
         }
-        guard let editor = ready.editor else { throw DeskError("编辑区消失。") }
-        try editor.requireBlank()
-        try editor.el.put("AXFocused",kCFBooleanTrue)
-        pause(0.25)
-        guard let live = try page([CreatorPage.composer]), live.signedIn(job.account), uploaded(live),
-              live.heading?.value == d.title, let body = live.editor, CFEqual(body.el,editor.el)
-        else { throw DeskError("草稿或编辑区发生变化，停止。") }
-        try body.requireBlank()
-        guard let f = focused, CFEqual(f,editor.el) else { throw DeskError("正文区域未获得焦点。") }
+        _ = try checkBody(ready,forPaste:true)
         try paste(d.body)
         _ = try read(CreatorPage.composer,account:job.account,timeout:6) { p in
             Draft.normalized(p.editor?.value ?? "") == Draft.normalized(d.body)
