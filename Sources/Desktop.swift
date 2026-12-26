@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import ScreenCaptureKit
 
 struct DeskSnapshot {
     let title: String
@@ -41,6 +42,7 @@ struct DeskItem {
     fileprivate let identifier: String
     fileprivate let value: String?
     fileprivate let focusedSearch: Bool
+    fileprivate let computer: Bool
     fileprivate let selection: NSRange?
     fileprivate let writeAttribute: String?
 }
@@ -144,6 +146,13 @@ private extension Dictionary where Key == String, Value == AnyObject {
         "pay", "install", "allow", "confirm", "publish", "post", "share", "transfer", "sign in", "发送", "提交",
         "删除", "废纸篓", "抹掉", "移除", "购买", "支付", "安装", "允许", "确认", "发布", "共享", "转账"]
     private static let pressRoles = ["AXButton", "AXCheckBox", "AXRadioButton", "AXPopUpButton", "AXDisclosureTriangle"]
+    private static let browsers = ["com.google.Chrome", "com.apple.Safari"]
+    private static let taskApps = supported.union(browsers).union(["com.apxel.Live.Lab"])
+
+    private static func blocked(_ identity: String, subrole: String) -> Bool {
+        unsafeActions.contains(where: identity.lowercased().contains) ||
+            ["AXCloseButton", "AXDefaultButton"].contains(subrole)
+    }
 
     private func window(for pid: pid_t) throws -> DeskWindow {
         guard trusted else { throw ControlError("请先在系统设置中允许辅助功能。") }
@@ -167,7 +176,13 @@ private extension Dictionary where Key == String, Value == AnyObject {
     }
 
     func observe(pid: pid_t) throws -> DeskSnapshot {
-        let window = try window(for: pid)
+        snapshot(try window(for:pid), computer:false)
+    }
+
+    private func snapshot(_ window: DeskWindow, computer: Bool) -> DeskSnapshot {
+        let pid = window.app.processIdentifier
+        let bundle = window.app.bundleIdentifier ?? ""
+        let allowed = (computer ? Self.taskApps : Self.supported).contains(bundle)
         let deadline = ProcessInfo.processInfo.systemUptime + 0.18
         var items = [DeskItem]()
         var queue = [(window.node, window.bounds, false)]
@@ -196,13 +211,12 @@ private extension Dictionary where Key == String, Value == AnyObject {
                 let caption = label.first { !$0.isEmpty } ?? (editable ? fallback : value ?? "")
                 var restriction: String?
                 var owner: pid_t = 0
-                if !Self.supported.contains(window.app.bundleIdentifier ?? "") || inWeb ||
+                if !allowed || (inWeb && !(computer && Self.browsers.contains(bundle))) ||
                     AXUIElementGetPid(node, &owner) != .success || owner != pid {
                     restriction = "当前应用或网页只可查看和标亮。"
                 } else if data["AXEnabled"] as? Bool == false {
                     restriction = "控件已停用。"
-                } else if button && (Self.unsafeActions.contains(where: (identity + " " + caption.lowercased()).contains) ||
-                                ["AXCloseButton", "AXDefaultButton"].contains(data.text("AXSubrole"))) {
+                } else if (button || (computer && !editable)) && Self.blocked(identity + " " + caption, subrole:data.text("AXSubrole")) {
                     restriction = "不支持发送、删除或确认等操作。"
                 }
                 var range = CFRange()
@@ -222,7 +236,7 @@ private extension Dictionary where Key == String, Value == AnyObject {
                     let item = DeskItem(title: String(caption.prefix(160)), role: role,
                         canPress: button && restriction == nil && node.pressable, rect: rect, restriction: restriction,
                         window: window, node: node, identifier: data.text("AXIdentifier"), value: value,
-                        focusedSearch: search && data["AXFocused"] as? Bool == true,
+                        focusedSearch: search && data["AXFocused"] as? Bool == true, computer:computer,
                         selection: selection, writeAttribute: write)
                     if editable && data["AXFocused"] as? Bool == true { items.insert(item, at: 0) }
                     else { items.append(item) }
@@ -239,7 +253,7 @@ private extension Dictionary where Key == String, Value == AnyObject {
     private func resolve(_ original: DeskItem) throws -> (DeskSnapshot, DeskItem) {
         let app = original.window.app
         guard !app.isTerminated else { throw ControlError("目标应用已退出，请重新查看。") }
-        let snapshot = try observe(pid: app.processIdentifier)
+        let snapshot = snapshot(try window(for:app.processIdentifier), computer:original.computer)
         guard let live = snapshot.items.first(where: { CFEqual($0.node, original.node) }),
               live.window.app == app, CFEqual(live.window.node, original.window.node),
               live.window.title == original.window.title, live.identifier == original.identifier,
@@ -301,8 +315,8 @@ private extension Dictionary where Key == String, Value == AnyObject {
         for delay in [160, 280] {
             try await Task.sleep(for: .milliseconds(delay))
             guard app.isActive, !app.isTerminated, trusted else { break }
-            if let after = try? observe(pid: app.processIdentifier),
-               let change = readback(live, expected: expected, before: before, after: after) {
+            if let window = try? window(for:app.processIdentifier),
+               let change = readback(live, expected:expected, before:before, after:snapshot(window,computer:element.computer)) {
                 return change
             }
         }
@@ -374,5 +388,218 @@ private extension Dictionary where Key == String, Value == AnyObject {
         dismiss = nil
         overlay?.orderOut(nil)
         overlay = nil
+    }
+}
+
+struct ComputerView {
+    let pid: pid_t
+    let jpeg: Data
+    let labels: [String]
+    var windowTitle: String { window.title }
+    var bounds: CGRect { window.bounds }
+    fileprivate let window: DeskWindow
+    fileprivate let windowID: CGWindowID
+    fileprivate let items: [DeskItem]
+    fileprivate let focused: AXUIElement?
+    fileprivate let image: CGImage
+
+    fileprivate func sample(_ point: CGPoint) -> Data? {
+        let x = (point.x-bounds.minX) * CGFloat(image.width) / bounds.width
+        let y = (point.y-bounds.minY) * CGFloat(image.height) / bounds.height
+        guard let patch = image.cropping(to:CGRect(x:x-18,y:y-18,width:36,height:36).integral) else { return nil }
+        return NSBitmapImageRep(cgImage:patch).representation(using:.png,properties:[:])
+    }
+
+    fileprivate func control(_ target: ComputerTarget) throws -> DeskItem? {
+        guard case .id(let id) = target else { return nil }
+        guard id > 0, id <= items.count else { throw DeskError("控件编号无效。") }
+        let item = items[id-1]
+        if let reason = item.restriction { throw DeskError(reason) }
+        return item
+    }
+}
+
+private extension DeskItem {
+    func label(focus: AXUIElement?) -> String {
+        let kind = ["AXButton":"按钮","AXStaticText":"文本","AXCheckBox":"复选框","AXLink":"链接",
+                    "AXTextField":"输入框","AXTextArea":"编辑区","AXSearchField":"搜索框","AXRadioButton":"单选框",
+                    "AXPopUpButton":"菜单","AXComboBox":"组合框","AXDisclosureTriangle":"展开"][role] ?? role
+        let focused = focus.map { CFEqual(node,$0) } ?? false
+        let text = title.split(whereSeparator:\.isWhitespace).joined(separator:" ")
+        var label = kind + " " + String(text.prefix(60))
+        if let value, canWrite, !value.isEmpty, value != title { label += " " + value.prefix(48) }
+        if ["AXCheckBox","AXRadioButton"].contains(role) { label += value == "1" ? " [选中]" : " [未选]" }
+        if focused { label += " [聚焦]" }
+        if restriction != nil { label += " [禁用]" }
+        return label
+    }
+}
+
+extension Desktop {
+    private func activeWindow(_ pid: pid_t) throws -> DeskWindow {
+        let w = try window(for:pid)
+        guard w.app.isActive, !w.app.isTerminated, Self.taskApps.contains(w.app.bundleIdentifier ?? ""),
+              w.node.read(["AXSheets"])["AXSheets"].map({ ($0 as? [AXUIElement])?.isEmpty ?? true }) ?? true
+        else { throw DeskError("请切到可操作的前台应用并关闭对话框。") }
+        return w
+    }
+
+    private func current(_ w: DeskWindow) throws {
+        try Task.checkCancellation()
+        let live = try activeWindow(w.app.processIdentifier)
+        guard live.app == w.app, CFEqual(live.node,w.node), w.bounds == live.bounds, w.title == live.title
+        else { throw ComputerStale() }
+    }
+
+    private func focus(_ pid: pid_t) throws -> AXUIElement? {
+        let app = AXUIElementCreateApplication(pid)
+        guard let node = app.read(["AXFocusedUIElement"]).element("AXFocusedUIElement") else { return nil }
+        try Self.checkNode(node, action:false)
+        return node
+    }
+
+    @discardableResult private static func checkNode(_ node: AXUIElement, action: Bool) throws -> AXUIElement? {
+        let attrs = node.read(["AXRole","AXSubrole","AXProtectedContent","AXTitle","AXDescription",
+                               "AXIdentifier","AXPlaceholderValue","AXEnabled","AXHidden","AXParent"])
+        let identity = ["AXRole","AXSubrole","AXTitle","AXDescription","AXIdentifier","AXPlaceholderValue"]
+            .map(attrs.text).joined(separator:" ").lowercased()
+        let role = attrs.text("AXRole")
+        guard !role.isEmpty, !identity.contains("secure"), !sensitive.contains(where:identity.contains),
+              attrs["AXProtectedContent"] as? Bool != true, attrs["AXHidden"] as? Bool != true,
+              role != "AXSheet", attrs.text("AXSubrole") != "AXSystemDialog" else {
+            throw DeskError("目标不可访问或可能包含受保护信息。")
+        }
+        if action {
+            let value = role == "AXStaticText" ? node.read(["AXValue"]).text("AXValue") : ""
+            guard attrs["AXEnabled"] as? Bool != false, !blocked(identity+" "+value,subrole:attrs.text("AXSubrole"))
+            else { throw DeskError("已阻止敏感操作或不可用控件。") }
+        }
+        return attrs.element("AXParent")
+    }
+
+    func agentView(pid: pid_t) async throws -> ComputerView {
+        let w = try activeWindow(pid)
+        _ = try focus(pid)
+        try Screen.authorize()
+        let list = try await SCShareableContent.excludingDesktopWindows(true,onScreenWindowsOnly:true)
+        let matches = list.windows.filter {
+            $0.owningApplication?.processID == pid && $0.windowLayer == 0 &&
+                $0.frame.equalTo(w.bounds)
+        }
+        guard matches.count == 1, let screen = matches.first else { throw DeskError("无法唯一匹配前台窗口与屏幕画面。") }
+        try current(w)
+        let config = SCStreamConfiguration()
+        let scale = min(2,900/max(w.bounds.width,w.bounds.height))
+        config.width = max(1,Int((w.bounds.width*scale).rounded()))
+        config.height = max(1,Int((w.bounds.height*scale).rounded()))
+        config.showsCursor = false
+        config.ignoreShadowsSingleWindow = true
+        config.ignoreGlobalClipSingleWindow = true
+        let image = try await SCScreenshotManager.captureImage(contentFilter:SCContentFilter(desktopIndependentWindow:screen),configuration:config)
+        try current(w)
+        guard let jpeg = NSBitmapImageRep(cgImage:image).representation(using:.jpeg,properties:[.compressionFactor:0.86])
+        else { throw DeskError("无法准备目标窗口画面。") }
+        let focused = try focus(pid)
+        let items = snapshot(w,computer:true).items
+        try current(w)
+        return ComputerView(pid:pid,jpeg:jpeg,labels:items.map { $0.label(focus:focused) },
+                            window:w,windowID:screen.windowID,items:items,focused:focused,image:image)
+    }
+
+    func agentNeedsReview(_ action:ComputerAction, in view:ComputerView) throws -> Bool {
+        switch action {
+        case .click(let target):
+            return try view.control(target)?.canPress != true
+        case .scroll(_,let n):
+            guard n != 0, (-1000...1000).contains(n) else { throw DeskError("滚动距离无效。") }
+            return false
+        case .hover: return false
+        case .doubleClick, .drag: return true
+        case .key(let key):
+            guard ComputerInput.keys[key] != nil else { throw DeskError("不支持此按键。") }
+            return true
+        case .type(let text):
+            guard !text.isEmpty, text.utf16.count <= 2048, !text.contains("\0") else { throw DeskError("输入文本无效。") }
+            return true
+        default: throw DeskError("该指令不属于桌面动作。")
+        }
+    }
+
+    private func checkHit(_ point: CGPoint, target: DeskItem?, view:ComputerView) throws {
+        var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(),Float(point.x),Float(point.y),&hit) == .success,
+              var node = hit else { throw ComputerStale() }
+        var matched = target == nil
+        for _ in 0..<48 {
+            if let target, CFEqual(target.node,node) { matched = true }
+            if CFEqual(node,view.window.node), matched { return }
+            var pid: pid_t = 0
+            guard AXUIElementGetPid(node,&pid) == .success, pid == view.pid,
+                  let parent = try Self.checkNode(node,action:true) else { break }
+            node = parent
+        }
+        throw ComputerStale()
+    }
+
+    func agentPerform(_ action:ComputerAction, in view:ComputerView, confirmed:Bool) async throws -> String? {
+        guard try !agentNeedsReview(action,in:view) || confirmed else { throw DeskError("请先核对本次操作。") }
+        try current(view.window)
+        if case .click(let target) = action, let item = try view.control(target), item.canPress {
+            return try await perform(item)
+        }
+        switch action {
+        case .key, .type:
+            guard let old = view.focused, let live = try focus(view.pid), CFEqual(live,old) else { throw ComputerStale() }
+            try Self.checkNode(live,action:true)
+            let field = view.items.first { CFEqual($0.node,live) }
+            if case .type(let text) = action {
+                guard let field, field.canWrite else { throw DeskError("请先聚焦可写入的普通输入框。") }
+                return try await perform(field,text:text)
+            }
+            guard case .key(let key) = action else { return nil }
+            if key == "return" || key == "space" {
+                guard let field, field.canWrite,
+                      field.focusedSearch || field.role == "AXTextArea" || field.role == "AXComboBox"
+                else { throw DeskError("无法确认按键不会触发提交操作。") }
+            }
+            try current(view.window)
+            try ComputerInput.key(key,pid:view.pid)
+            return nil
+        default: break
+        }
+
+        let fresh = try await agentView(pid:view.pid)
+        try current(view.window)
+        guard view.windowID == fresh.windowID else { throw ComputerStale() }
+        func resolvePoint(_ target:ComputerTarget) throws -> CGPoint {
+            let item = try view.control(target)
+            let point = try target.location(in:view.bounds,controls:view.items.map(\.rect))
+            if let item {
+                guard let updated = fresh.items.first(where:{ CFEqual($0.node,item.node) }),
+                      updated.title == item.title, updated.role == item.role,
+                      updated.restriction == nil, updated.rect == item.rect else { throw ComputerStale() }
+            }
+            if view.jpeg != fresh.jpeg {
+                guard let sample = view.sample(point), sample == fresh.sample(point) else { throw ComputerStale() }
+            }
+            try checkHit(point,target:item,view:fresh)
+            return point
+        }
+        let start:CGPoint, end:CGPoint?
+        switch action {
+        case .hover(let target), .click(let target), .doubleClick(let target), .scroll(let target,_):
+            start = try resolvePoint(target)
+            end = nil
+        case .drag(let from,let to):
+            start = try resolvePoint(from)
+            end = try resolvePoint(to)
+        default: throw DeskError("未知桌面动作。")
+        }
+        try current(view.window)
+        try await ComputerInput.pointer(action,from:start,to:end) {
+            try Task.checkCancellation()
+            guard view.window.app.isActive, self.trusted else { throw DeskError("已终止拖动。") }
+        }
+        return nil
     }
 }
