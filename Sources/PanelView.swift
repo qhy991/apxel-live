@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 @MainActor
@@ -75,13 +76,44 @@ struct PanelView: View {
         RoundedRectangle(cornerRadius: desk.expanded ? 23 : 30, style: .continuous)
     }
 
+    private var dragHandle: some View {
+        HStack(spacing: 8) {
+            VStack(spacing: 3) {
+                ForEach(0..<3) { _ in
+                    HStack(spacing: 3) {
+                        Circle()
+                        Circle()
+                    }
+                    .frame(width: 9, height: 3)
+                }
+            }
+            .foregroundStyle(Ink.muted)
+            .accessibilityHidden(true)
+            Mark()
+            VStack(alignment: .leading, spacing: 2) {
+                Text(Desk.panelTitle)
+                    .font(.system(size: desk.expanded ? 16 : 15, weight: .semibold))
+                    .fixedSize()
+                if desk.expanded {
+                    Text(verbatim: desk.watching ? "跟随中 · 本机" : desk.model)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Ink.muted)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
+            if desk.expanded { Spacer(minLength: 0) }
+        }
+        .frame(maxHeight: desk.expanded ? nil : .infinity)
+        .overlay { PanelDragArea() }
+        .help(desk.expanded ? "拖动以移动面板\n\(desk.model)" : "拖动以移动面板")
+    }
+
     private var compact: some View {
         HStack(spacing: 8) {
+            dragHandle
             Button(action: desk.toggleSize) {
                 HStack(spacing: 10) {
-                    Mark()
-                    Text(Desk.panelTitle).font(.system(size: 15, weight: .semibold))
-                        .fixedSize()
                     wave.frame(minWidth: 56, maxWidth: 135).frame(height: 32)
                     Text(desk.watching ? "正在跟随" : (desk.phase == .idle && !desk.title.isEmpty ? desk.title : phaseName))
                         .font(.system(size: 13, weight: .medium))
@@ -165,17 +197,7 @@ struct PanelView: View {
 
     private var header: some View {
         HStack(spacing: 4) {
-            Mark().padding(.trailing, 6)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(Desk.panelTitle).font(.system(size: 16, weight: .semibold))
-                Text(verbatim: desk.watching ? "跟随中 · 本机" : desk.model)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(Ink.muted)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .help(desk.model)
-            }
-            Spacer(minLength: 4)
+            dragHandle
             if !desk.localChat {
                 Button(action:desk.toggleComputerMode) {
                     Label("电脑任务", systemImage:"cursorarrow.motionlines")
@@ -502,6 +524,23 @@ struct PanelView: View {
         .accessibilityLabel(hint)
         .help(hint)
     }
+}
+
+private struct PanelDragArea: NSViewRepresentable {
+    final class DragView: NSView {
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+        override func resetCursorRects() {
+            addCursorRect(bounds, cursor: .openHand)
+        }
+
+        override func mouseDown(with event: NSEvent) {
+            window?.performDrag(with: event)
+        }
+    }
+
+    func makeNSView(context: Context) -> DragView { DragView() }
+    func updateNSView(_ view: DragView, context: Context) {}
 }
 
 private enum Ink {
