@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstring>
 #include <fstream>
 #include <iostream>
 #include <memory>
@@ -66,7 +67,41 @@ struct Prompt {
 
 struct Frame {
     std::string jpeg;
+    vision_image_f32_batch inputs;
     std::vector<std::vector<float>> chunks;
+
+    static bool identical(const vision_image_f32 &a, const vision_image_f32 &b) {
+        return a.nx == b.nx && a.ny == b.ny && a.buf.size() == b.buf.size() &&
+            std::memcmp(a.buf.data(), b.buf.data(), a.buf.size() * sizeof(float)) == 0;
+    }
+
+    size_t update(vision_ctx *ctx, std::string bytes) {
+        if (bytes == jpeg) return chunks.size();
+        vision_image_u8_ptr source(vision_image_u8_init());
+        Frame next;
+        if (!source || !vision_image_load_from_bytes(reinterpret_cast<const unsigned char *>(bytes.data()), bytes.size(), source.get()) ||
+            !vision_image_preprocess(ctx, source.get(), &next.inputs) || next.inputs.entries.empty())
+            throw std::runtime_error("image preprocessing");
+        next.jpeg = std::move(bytes);
+        const int tokens = vision_n_output_tokens(ctx);
+        if (tokens <= 0 || tokens > static_cast<int>(limit)) throw std::runtime_error("vision tokens");
+        size_t hits = 0;
+        next.chunks.resize(next.inputs.entries.size());
+        for (size_t i = 0; i < next.chunks.size(); ++i) {
+            const auto &image = next.inputs.entries[i];
+            auto &projection = next.chunks[i];
+            if (i < inputs.entries.size() && identical(*image, *inputs.entries[i])) {
+                projection = std::move(chunks[i]);
+                ++hits;
+            } else {
+                projection.resize(width * tokens);
+                if (!vision_image_encode(ctx, threads, image.get(), projection.data()))
+                    throw std::runtime_error("vision projection");
+            }
+        }
+        *this = std::move(next);
+        return hits;
+    }
 };
 
 static std::string frame_bytes(const std::string &file) {
@@ -128,7 +163,7 @@ struct Engine {
         const auto file = dir + "/in_0001.jpg";
         auto jpeg = agent ? frame_bytes(file) : std::string{};
         const bool frame_hit = agent && jpeg == cached.jpeg;
-        if (!frame_hit && !cached.jpeg.empty()) clear_frame();
+        if (!agent && !cached.jpeg.empty()) clear_frame();
         int audio_tokens = 0;
         Prompt p(vocab);
         if (spoken) {
@@ -145,13 +180,15 @@ struct Engine {
         } else {
             p.text("<|im_start|>user\n");
         }
-        Frame scratch;
-        auto &images = agent ? cached.chunks : scratch.chunks;
-        if (!frame_hit) {
-            if (!omni_image_embed_make_chunks_with_filename(vision.get(), threads, file, images)
-                || images.empty()) throw std::runtime_error("image encode");
-            if (agent) cached.jpeg = std::move(jpeg);
+        std::vector<std::vector<float>> scratch;
+        size_t chunks_reused = 0;
+        if (agent) {
+            if (!frame_hit && !cached.jpeg.empty() && desk_reset(false) < 0) throw std::runtime_error("reset");
+            chunks_reused = cached.update(vision.get(), std::move(jpeg));
+        } else if (!omni_image_embed_make_chunks_with_filename(vision.get(), threads, file, scratch) || scratch.empty()) {
+            throw std::runtime_error("image encode");
         }
+        const auto &images = agent ? cached.chunks : scratch;
         for (size_t i = 0; i < images.size(); ++i) {
             if (images[i].size() % width) throw std::runtime_error("image shape");
             p.text(i ? "<slice>" : "<image>");
@@ -193,6 +230,7 @@ struct Engine {
                 {"decode_ms",elapsed(first)}, {"generated",count}};
         if (agent) {
             result["frame_hit"] = frame_hit;
+            result["chunks_reused"] = chunks_reused;
             result["kv_rows_reused"] = reused;
             result["visual_rows"] = prefix;
         }
