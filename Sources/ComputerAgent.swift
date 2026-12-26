@@ -170,13 +170,10 @@ final class ComputerAgent {
                 view = try await desktop.agentView(pid:run.pid)
             }
             try check(run)
-            if let expected = run.expected {
-                let found = try await verified(expected,in:view)
-                try check(run)
-                if found {
-                    finish("已核对窗口",expected)
-                    return
-                }
+            let expected = run.expected
+            if let expected, visible(expected,in:view) {
+                finish("已核对窗口",expected)
+                return
             }
             if let direct = ComputerAction.direct(run.goal) {
                 guard run.uncertain == nil else { throw DeskError("按键已发出，窗口变化未确认。请核对结果。") }
@@ -189,18 +186,27 @@ final class ComputerAgent {
             }
             var context = run.history
             if let uncertain = run.uncertain { context.append("\(uncertain)已发出，结果未知，禁止重复操作") }
+            let goal = run.quiet == 0 && run.uncertain == nil ? run.goal : nil
             let map = try await Task.detached(priority:.userInitiated) { [jpeg=view.jpeg,labels=view.labels] in
-                try VisualGrounding(jpeg:jpeg,labels:labels)
+                try VisualGrounding(jpeg:jpeg,labels:labels,goal:goal,checkingResult:expected != nil)
             }.value
             try check(run)
+            if let expected, matches(expected,in:map.recognizedText) {
+                finish("已核对窗口",expected)
+                return
+            }
             let (prompt,count) = ComputerPrompt.command(goal:run.goal,history:context,labels:map.labels,app:view.windowTitle)
             event?(.status(run.stepTitle, (context.last.map { $0 + "\n" } ?? "") + "MiniCPM-o 正在判断下一步…"))
             let line = try await brain.plan(map.jpeg,prompt:prompt)
             try check(run)
-            let action: ComputerAction
-            do { action = map.resolve(try ComputerAction.parse(line,count:count)) }
+            let proposed: ComputerAction
+            do { proposed = try ComputerAction.parse(line,count:count) }
             catch {
                 try retry(run, "上一条输出格式无效。只给一个合法动作，如 click #1。")
+                continue
+            }
+            guard let action = map.resolve(proposed) else {
+                try retry(run,"缩略图无法确认目标，未操作。请按完整画面重新判断。")
                 continue
             }
             let description = action.description(view.labels)
@@ -290,17 +296,24 @@ final class ComputerAgent {
         guard run.quiet <= 2 else { throw DeskError("连续三次没有可验证的进展，已暂停。") }
     }
 
-    private func verified(_ text: String,in view: ComputerView) async throws -> Bool {
+    private func matches(_ text: String,in content: String) -> Bool {
         let compact = { (s:String) in s.filter { !$0.isWhitespace }.lowercased() }
         let needle = compact(text)
-        guard !needle.isEmpty else { return false }
-        let visible = view.labels.compactMap { label -> String? in
+        return !needle.isEmpty && compact(content).contains(needle)
+    }
+
+    private func visible(_ text: String,in view: ComputerView) -> Bool {
+        if matches(text,in:view.windowTitle) { return true }
+        return view.labels.contains { label in
             let parts = label.split(separator:" ",maxSplits:1)
-            return parts.count == 2 ? String(parts[1]) : nil
+            return parts.count == 2 && matches(text,in:String(parts[1]))
         }
-        if ([view.windowTitle] + visible).contains(where:{ compact($0).contains(needle) }) { return true }
+    }
+
+    private func verified(_ text: String,in view: ComputerView) async throws -> Bool {
+        if visible(text,in:view) { return true }
         guard let cg = NSBitmapImageRep(data:view.jpeg)?.cgImage else { return false }
-        return try await compact(Screen.read(cg)).contains(needle)
+        return try await matches(text,in:Screen.read(cg))
     }
 
     private func finish(_ title: String, _ body: String) {

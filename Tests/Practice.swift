@@ -56,6 +56,7 @@ struct ComputerView {
         Task { @MainActor in
             let brain = Inference()
             do {
+                try await checkGrounding()
                 try await exercise(brain,pad:false)
                 try await exercise(brain,pad:true)
                 brain.cancel()
@@ -68,6 +69,35 @@ struct ComputerView {
             }
         }
         app.run()
+    }
+
+    @MainActor static func checkGrounding() async throws {
+        let desktop = Desktop()
+        desktop.lab.configure(pad:true)
+        let frame = try await desktop.agentView(pid:0)
+        func area(_ jpeg: Data) -> Int {
+            let rep = NSBitmapImageRep(data:jpeg)!
+            return rep.pixelsWide * rep.pixelsHigh
+        }
+        let full = try VisualGrounding(jpeg:frame.jpeg,labels:[],goal:nil,checkingResult:true)
+        let compact = try VisualGrounding(jpeg:frame.jpeg,labels:[],goal:"点击红色圆形",checkingResult:true)
+        guard area(full.jpeg) == area(frame.jpeg), area(compact.jpeg) <= 448*448,
+              compact.labels.count == 2, compact.labels == full.labels else { throw DeskError("图标缩放策略出错") }
+        for i in 1...2 {
+            let action = ComputerAction.click(.id(i))
+            guard full.resolve(action) == compact.resolve(action) else { throw DeskError("缩放改变了实际落点") }
+        }
+        let controls = Desktop()
+        controls.lab.configure(pad:false)
+        let ui = try await controls.agentView(pid:0)
+        let task = "点击「显示选项」"
+        let named = try VisualGrounding(jpeg:ui.jpeg,labels:ui.labels,goal:task,checkingResult:true)
+        let duplicate = try VisualGrounding(jpeg:ui.jpeg,labels:ui.labels + ui.labels,goal:task,checkingResult:true)
+        guard named.recognizedText.contains("显示选项"), area(named.jpeg) <= 448*448,
+              named.resolve(.click(.id(1))) == .click(.id(1)), named.resolve(.click(.id(2))) == nil,
+              named.resolve(.key("return")) == nil, compact.resolve(.click(.point(1,1))) == nil,
+              area(duplicate.jpeg) == area(ui.jpeg) else { throw DeskError("控件重名或文字核对错误") }
+        print("verified OCR, ambiguous controls, full and compact coordinates")
     }
 
     @MainActor static func exercise(_ brain: Inference,pad: Bool) async throws {

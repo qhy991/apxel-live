@@ -70,7 +70,7 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
     init() {
         voice.level = { [weak self] value in self?.listeningLevel = value }
         voice.onCaptureStart = { [weak self] in
-            guard let self, self.recordingByHold, self.recordingDirectly else { return }
+            guard let self, self.recordingByHold, self.recordingDirectly || self.computerMode else { return }
             self.brain.prepareVoice()
         }
         voice.transcript = { [weak self] text, final in
