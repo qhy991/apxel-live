@@ -46,7 +46,7 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
     private var pointed: (item: DeskItem, expires: Date)?
     private enum Plan {
         case consult(MiniTask), calculate(Calculation)
-        case launch(String, String, String?), draft(String), manipulate(DeskItem, String?), analyze(Data, String)
+        case launch(LaunchTarget, String?), draft(String), manipulate(DeskItem, String?), analyze(Data, String)
     }
     private var plan: Plan?
     private var validUntil: Date = .distantPast
@@ -240,8 +240,8 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
                 switch action {
                 case .calculate(let calculation):
                     try await calculate(calculation)
-                case let .launch(name, id, next):
-                    let app = try await MacAction.open(id: id)
+                case let .launch(target, next):
+                    let app = try await MacAction.open(target)
                     try Task.checkCancellation()
                     frontChanged(app)
                     if let next, app.isActive {
@@ -252,7 +252,11 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
                         prepare(next)
                         return
                     }
-                    finish(name, app.isActive ? "已核实 \(name) 在前台。" : "应用已运行，尚未切到前台。")
+                    if let url = target.destination {
+                        finish(target.name, "已请求 Chrome 访问 \(url.absoluteString)，尚未核实网页是否加载。")
+                    } else {
+                        finish(target.name, app.isActive ? "已核实 \(target.name) 在前台。" : "应用已运行，尚未切到前台。")
+                    }
                 case let .draft(text):
                     let (app,url) = try await MacAction.draft(text)
                     try Task.checkCancellation()
@@ -312,15 +316,16 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
         do {
             if let calculation = Calculation(query) {
                 actions = [.calculate(calculation)] + Self.launchActions.filter {
-                    if case .open(_, "com.apple.calculator") = $0 { return false }
+                    if case .open(.calculator) = $0 { return false }
                     return true
                 }
                 request(try MiniTask(goal:query, app:"计算器", actions:actions, intent:.chat, frame:frame, audio:audio))
                 return
             }
             switch intent {
-            case let .open(app, _, next):
-                if let next, case .type = Intent.parse(next) { goal = "打开" + app }
+            case let .open(app, next):
+                if audio == nil, app.destination != nil { goal = "打开" + app.name }
+                if let next, case .type = Intent.parse(next) { goal = "打开" + app.name }
                 actions = Self.launchActions
             case .chat:
                 actions = Self.launchActions
@@ -372,8 +377,8 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
     }
 
     static var launchActions: [MiniTask.Action] {
-        Intent.apps.compactMap { name, bundle, _ in
-            NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle) == nil ? nil : .open(name, bundle)
+        LaunchTarget.all.compactMap { target in
+            NSWorkspace.shared.urlForApplication(withBundleIdentifier: target.bundleID) == nil ? nil : .open(target)
         }
     }
 
@@ -429,15 +434,18 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
             let permission = access ? "" : "\n执行前请开启 Apxel Voice Local 的辅助功能权限。"
             review(.calculate(calculation), "在计算器中输入 \(calculation.expression)",
                    "\(source)\n将打开计算器，依次按 \(calculation.keys.joined(separator:" "))。会改变当前输入，不会自动清除。确认仅限本次算式。" + permission)
-        case .open(let name, let id):
+        case .open(let target):
             workingPID = nil
             var next: String?
-            if case let .open(_, expected, follow) = intent {
-                guard id == expected else { throw DeskError("模型选择的应用与指令不符，已停止。") }
+            if case let .open(expected, follow) = intent {
+                guard target == expected else { throw DeskError("模型选择的目标与指令不符，已停止。") }
                 next = follow
             }
-            let detail = next.map { "随后重新请求模型定位控件。\n下一步 · \($0)" } ?? "确认后打开\(name)。"
-            review(.launch(name,id,next), "打开\(name)", "\(source)\n\(detail)")
+            let detail: String
+            if let url = target.destination { detail = "确认后用 Chrome 访问 " + url.absoluteString }
+            else if let next { detail = "随后重新请求模型定位控件。\n下一步 · " + next }
+            else { detail = "确认后打开\(target.name)。" }
+            review(.launch(target,next), "打开\(target.name)", "\(source)\n\(detail)")
         case .mark(let item):
             try mark(item)
         case .press(let item):
@@ -452,7 +460,7 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
 
     private func calculate(_ calculation: Calculation) async throws {
         guard desktop.trusted else { throw DeskError("请在系统设置中开启 Apxel Voice Local 的辅助功能权限。") }
-        let app = try await MacAction.open(id:"com.apple.calculator")
+        let app = try await MacAction.open(.calculator)
         try Task.checkCancellation()
         frontChanged(app)
         workingPID = app.processIdentifier

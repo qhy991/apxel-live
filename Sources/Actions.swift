@@ -1,25 +1,46 @@
 import AppKit
 
+struct LaunchTarget: Equatable {
+    let name: String
+    let bundleID: String
+    let destination: URL?
+    let aliases: [String]
+
+    private init(_ name: String, _ bundleID: String, _ aliases: [String], destination: URL? = nil) {
+        self.name = name
+        self.bundleID = bundleID
+        self.aliases = aliases.sorted { $0.count > $1.count }
+        self.destination = destination
+    }
+
+    static let calculator = LaunchTarget("计算器","com.apple.calculator",["计算器","calculator"])
+    static let textEdit = LaunchTarget("文本编辑","com.apple.TextEdit",["文本编辑","文本编辑器","textedit"])
+    static let chrome = LaunchTarget("Chrome 谷歌浏览器","com.google.Chrome",
+        ["谷歌浏览器","google chrome","google浏览器","google 浏览器","chrome浏览器","chrome 浏览器","chrome","谷歌chrome"])
+    static let google = LaunchTarget("Google 谷歌搜索首页",chrome.bundleID,
+        ["google","谷歌","谷歌搜索","google搜索","google 搜索","谷歌首页","google首页","google 首页","谷歌搜索首页","google.com","www.google.com"],
+        destination: URL(string:"https://www.google.com/")!)
+    static let all: [LaunchTarget] = [
+        calculator, textEdit,
+        .init("访达","com.apple.finder",["访达","finder"]),
+        .init("备忘录","com.apple.Notes",["备忘录","notes"]),
+        .init("日历","com.apple.iCal",["日历","calendar"]),
+        .init("Safari","com.apple.Safari",["safari","浏览器","safari浏览器"]),
+        .init("预览","com.apple.Preview",["预览","preview"]),
+        .init("提醒事项","com.apple.reminders",["提醒事项"]),
+        .init("地图","com.apple.Maps",["地图"]),
+        .init("音乐","com.apple.Music",["音乐"]),
+        .init("照片","com.apple.Photos",["照片"]),
+        chrome, google,
+        .init("Pages","com.apple.iWork.Pages",["pages"]),
+        .init("Keynote","com.apple.iWork.Keynote",["keynote","讲演"])
+    ]
+}
+
 enum Intent {
-    case open(String, String, String?)
+    case open(LaunchTarget, String?)
     case draft(String, generate: Bool)
     case point(String), press(String), type(String), explain, chat
-
-    static let apps = [
-        ("计算器","com.apple.calculator",["计算器","calculator"]),
-        ("文本编辑","com.apple.TextEdit",["文本编辑","文本编辑器","textedit"]),
-        ("访达","com.apple.finder",["访达","finder"]),
-        ("备忘录","com.apple.Notes",["备忘录","notes"]),
-        ("日历","com.apple.iCal",["日历","calendar"]),
-        ("Safari","com.apple.Safari",["safari","浏览器","safari浏览器"]),
-        ("预览","com.apple.Preview",["预览","preview"]),
-        ("提醒事项","com.apple.reminders",["提醒事项"]),
-        ("地图","com.apple.Maps",["地图"]),
-        ("音乐","com.apple.Music",["音乐"]),
-        ("照片","com.apple.Photos",["照片"]),
-        ("Pages","com.apple.iWork.Pages",["pages"]),
-        ("Keynote","com.apple.iWork.Keynote",["keynote","讲演"])
-    ]
 
     static func parse(_ original: String) -> Intent {
         let separators = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "，,：:"))
@@ -37,17 +58,26 @@ enum Intent {
         if let query = suffix(["起草文稿","起草草稿","帮我起草","起草","在文本编辑里写","在文本编辑中写"]), !query.isEmpty {
             return .draft(query, generate: true)
         }
-        if let name = suffix(["打开一下","打开","启动","切换到","切到","前往"]) {
-            let exact = name.lowercased().trimmingCharacters(in: CharacterSet(charactersIn:"。.!！ "))
-            if let item = apps.first(where: { $0.2.contains(exact) }) { return .open(item.0, item.1, nil) }
-            for item in apps {
-                guard let alias = item.2.sorted(by: { $0.count > $1.count }).first(where: { name.lowercased().hasPrefix($0) }) else { continue }
+        let via = suffix(["用","使用"])
+        if let name = via ?? suffix(["打开一下","打开","启动","切换到","切到","前往","进入","访问"]) {
+            let end = CharacterSet(charactersIn:"。.!！ ")
+            let normalized = name.lowercased()
+            let exact = normalized.trimmingCharacters(in:end)
+            if via == nil, let item = LaunchTarget.all.first(where: { $0.aliases.contains(exact) }) {
+                return .open(item, nil)
+            }
+            for item in LaunchTarget.all where item.destination == nil && (via == nil || item == .chrome) {
+                guard let alias = item.aliases.first(where:normalized.hasPrefix) else { continue }
                 var next = String(name.dropFirst(alias.count)).trimmingCharacters(in:separators)
                 for prefix in ["然后","再"] where next.hasPrefix(prefix) {
                     next = String(next.dropFirst(prefix.count)).trimmingCharacters(in:separators)
                 }
-                if ["点击","按下","标出","高亮","解释这个窗口","输入"].contains(where:next.hasPrefix) {
-                    return .open(item.0, item.1, next)
+                if item == .chrome, let verb = ["打开","进入","访问","前往"].first(where:next.hasPrefix) {
+                    let site = next.dropFirst(verb.count).lowercased().trimmingCharacters(in:end)
+                    if LaunchTarget.google.aliases.contains(site) { return .open(.google, nil) }
+                }
+                if via == nil, ["点击","按下","标出","高亮","解释这个窗口","输入"].contains(where:next.hasPrefix) {
+                    return .open(item, next)
                 }
             }
         }
@@ -61,7 +91,11 @@ enum Intent {
 
 @MainActor
 enum MacAction {
-    static func open(id: String, document: URL? = nil) async throws -> NSRunningApplication {
+    static func open(_ target: LaunchTarget) async throws -> NSRunningApplication {
+        try await open(id: target.bundleID, document: target.destination)
+    }
+
+    private static func open(id: String, document: URL?) async throws -> NSRunningApplication {
         guard let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) else {
             throw DeskError("未安装目标应用。")
         }
@@ -88,7 +122,7 @@ enum MacAction {
         try Data(text.utf8).write(to: url, options: .withoutOverwriting)
         guard try String(contentsOf: url, encoding: .utf8) == text else { throw DeskError("文稿回读失败。") }
         do {
-            let app = try await open(id:"com.apple.TextEdit", document: url)
+            let app = try await open(id:LaunchTarget.textEdit.bundleID, document: url)
             return (app, url)
         } catch {
             throw DeskError("已写入 \(url.path)，未确认文本编辑已打开。")

@@ -3,7 +3,7 @@ import AppKit
 /// The model can only index this turn's local snapshot. No executable text crosses the wire.
 struct MiniTask {
     enum Action {
-        case open(String, String)
+        case open(LaunchTarget)
         case mark(DeskItem)
         case press(DeskItem)
         case write(DeskItem, String)
@@ -19,7 +19,7 @@ struct MiniTask {
 
         var label: String {
             switch self {
-            case let .open(name, _): return "打开 " + name
+            case let .open(target): return "打开 " + target.name
             case let .mark(item): return "标出 " + item.title
             case let .press(item): return "点击 " + item.title
             case let .write(item, _): return "输入到 " + item.title
