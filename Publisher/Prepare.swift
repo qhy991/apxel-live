@@ -4,8 +4,14 @@ import AppKit
     @MainActor static func main() {
         do {
             let args = CommandLine.arguments
-            guard args.count == 3 else { throw DeskError("Usage: ApxelPrepare job account") }
+            let classify = args.count == 4 && args[3] == "--classify"
+            guard args.count == 3 || classify else { throw DeskError("Usage: ApxelPrepare job account [--classify]") }
             let folder = URL(fileURLWithPath:args[1], isDirectory:true).standardizedFileURL
+            let lock = open(folder.deletingLastPathComponent().appendingPathComponent("active.lock").path,
+                            O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+            guard lock >= 0 else { throw DeskError("无法锁定发布任务。") }
+            defer { close(lock) }
+            guard flock(lock, LOCK_EX | LOCK_NB) == 0 else { throw DeskError("已有发布任务正在进行。") }
             var draft = try JSONDecoder().decode(Draft.self,from: Data(contentsOf:folder.appendingPathComponent("input.json")))
             _ = try draft.validate(folder)
             let brain = PublisherBrain()
@@ -25,8 +31,21 @@ import AppKit
             let job=PublishJob(folder:folder,draft:draft,fingerprint:pin,account:args[2])
             try job.verify()
             guard !FileManager.default.fileExists(atPath:job.marker.path) else { throw DeskError("本份素材已尝试提交，禁止重复发布。") }
-            try pin.write(to:folder.appendingPathComponent("draft.sha256"),atomically:true,encoding:.utf8)
-            try job.save("prepared")
+            let pinFile = folder.appendingPathComponent("draft.sha256")
+            if FileManager.default.fileExists(atPath: pinFile.path) {
+                guard try String(contentsOf: pinFile, encoding: .utf8) == pin else {
+                    throw DeskError("任务内容发生变化，停止发布。")
+                }
+            } else {
+                try pin.write(to: pinFile, atomically: true, encoding: .utf8)
+            }
+            if classify {
+                let decision = try brain.classify(job)
+                logStep("CLASSIFIED infra=\(decision.infra)")
+            }
+            if !FileManager.default.fileExists(atPath: job.receipt.path) {
+                try job.save("prepared")
+            }
         } catch {
             FileHandle.standardError.write(Data(("PREPARE STOP: "+error.localizedDescription+"\n").utf8))
             exit(1)
