@@ -32,19 +32,24 @@ private extension CreatorPage {
     let chrome: CreatorChrome
 
     private func findEdit(in manager: CreatorPage, change: TitleRevision) throws -> Field {
+        func refresh() throws -> CreatorPage {
+            guard let page = try chrome.page([CreatorPage.manager]), page.signedIn(job.account),
+                  page.managerTitleCount(change.oldTitle) == 1, page.managerTitleCount(change.newTitle) == 0
+            else { throw DeskError("悬停后笔记管理页、账号或标题发生变化。") }
+            return page
+        }
+        let anchor: Field
         switch try manager.titleEditControl(title:change.oldTitle) {
         case .found(let edit): return edit
-        case .unrevealed(let title):
-            try chrome.hoverVerifiedControl(title)
-            logStep("MANAGER hovered unique original")
-            return try waitUntil(3,"悬停后仍无法在原笔记内确认编辑入口。") { () throws -> Field? in
-                guard let live = try chrome.page([CreatorPage.manager]), live.signedIn(job.account),
-                      live.managerTitleCount(change.newTitle) == 0 else {
-                    throw DeskError("悬停后笔记管理页、账号或标题发生变化。")
-                }
-                if case .found(let edit) = try live.titleEditControl(title:change.oldTitle) { return edit }
-                return nil
-            }
+        case .unrevealed(let title,_): anchor = title
+        }
+        try chrome.hoverVerifiedControl(anchor)
+        pause(0.4)
+        let live = try refresh()
+        switch try live.titleEditControl(title:change.oldTitle) {
+        case .found(let edit): return edit
+        case .unrevealed(let title,let row):
+            return try chrome.editIcon(in:row, title:title, original:change.oldTitle, page:live, refresh:refresh)
         }
     }
 

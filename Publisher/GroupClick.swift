@@ -1,7 +1,7 @@
 import AppKit
 import ApplicationServices
 
-private extension AXUIElement {
+extension AXUIElement {
     var groupBounds: CGRect? {
         var position = CGPoint.zero, size = CGSize.zero
         guard let p = attr("AXPosition"), CFGetTypeID(p) == AXValueGetTypeID(),
@@ -23,7 +23,7 @@ private extension AXUIElement {
         return false
     }
 
-    func hitsGroup(_ target: AXUIElement, at point: CGPoint) -> Bool {
+    fileprivate func hitsGroup(_ target: AXUIElement, at point: CGPoint) -> Bool {
         if isInside(target,depth:4) { return true }
         // A web selector can put its transparent input over the visible label.
         let name = Field(target).name
