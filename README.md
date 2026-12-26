@@ -69,3 +69,7 @@ policy='(version 1)(allow default)(deny network*)'
 ```
 
 安装版获得辅助功能权限后，可以另外运行 `--check-voice-ax` 并传入同一录音目录。它会真实点击计算器边栏开关两次并检查是否恢复。
+
+## 独立发布组件
+
+[Apxel Publisher](Publisher/README.md) 用本机模型和 Chrome 处理指定的图文压缩包。它使用单独的辅助功能授权，原浮窗的快捷键和权限保持不变。

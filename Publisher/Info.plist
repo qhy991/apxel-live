@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>com.apxel.Desk.Publisher</string>
+<key>CFBundleName</key><string>Apxel Publisher</string>
+<key>CFBundleDisplayName</key><string>Apxel Publisher</string>
+<key>CFBundleExecutable</key><string>ApxelPublisher</string>
+<key>CFBundleIconFile</key><string>Desk.icns</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleShortVersionString</key><string>0.1.0</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>LSMinimumSystemVersion</key><string>14.0</string>
+<key>LSUIElement</key><true/>
+<key>NSPrincipalClass</key><string>NSApplication</string>
+<key>NSAccessibilityUsageDescription</key><string>根据本次发布任务在 Chrome 核对图片和正文，发布一篇小红书图文并核对结果。</string>
+</dict></plist>
