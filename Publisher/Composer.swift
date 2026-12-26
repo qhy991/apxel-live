@@ -1,6 +1,37 @@
 import AppKit
 import ApplicationServices
 
+private enum ComposerValue: String {
+    case empty, padding, placeholder, occupied, unreadable
+
+    init(_ value: String?, length: Int?, placeholder: String?, expected: String) {
+        guard let value else { self = .unreadable; return }
+        if let length, length < 0 || length > value.utf16.count { self = .unreadable; return }
+        if value.isEmpty { self = .empty }
+        else if value.unicodeScalars.allSatisfy({
+            $0.properties.isWhitespace || $0 == "\u{200b}" || $0 == "\u{feff}" || $0 == "\u{2060}"
+        }) { self = .padding }
+        else if length == 0, placeholder == expected, value == expected { self = .placeholder }
+        else { self = .occupied }
+    }
+}
+
+private extension Field {
+    func requireBlank() throws {
+        let title = role == "AXTextField"
+        let expected = title ? "填写标题会有更多赞哦" : "输入正文描述，真诚有价值的分享予人温暖"
+        let length = (el.attr("AXNumberOfCharacters") as? NSNumber)?.intValue
+        let live = el.attr("AXValue") as? String
+        let state = ComposerValue(live, length:length, placeholder:placeholder, expected:expected)
+        logStep("FORM \(title ? "title" : "body") state=\(state.rawValue) utf16=\(live?.utf16.count ?? -1) chars=\(length ?? -1)")
+        switch state {
+        case .empty, .padding, .placeholder: return
+        case .occupied: throw DeskError(title ? "草稿已有标题，停止。" : "草稿已有正文，停止。")
+        case .unreadable: throw DeskError("无法核实草稿是否为空，停止。")
+        }
+    }
+}
+
 extension CreatorChrome {
     private func fileSheet() throws -> AXUIElement {
         try guardFocus(allowSheet:true)
@@ -99,22 +130,36 @@ extension CreatorChrome {
 
     func fill(_ job: PublishJob) throws {
         let d = job.draft
-        let page = try read(CreatorPage.composer,account:job.account,timeout:60) {
-            $0.contains("\(d.images.count)/18") && $0.heading != nil && $0.editor != nil &&
-            $0.items.filter{$0.role == "AXButton" && $0.name == "图片编辑器说明"}.count == d.images.count
+        func uploaded(_ page: CreatorPage) -> Bool {
+            page.contains("\(d.images.count)/18") && page.heading != nil && page.editor != nil &&
+            page.items.filter{$0.role == "AXButton" && $0.name == "图片编辑器说明"}.count == d.images.count &&
+            !page.labels.contains(where: { $0.hasPrefix("上传中") || $0.hasPrefix("上传失败") })
         }
+        let initial = try read(CreatorPage.composer,account:job.account,timeout:60,until:uploaded)
         logStep("UPLOAD count=\(d.images.count)")
-        guard let title = page.heading, title.value.isEmpty, page.editor?.value.isEmpty == true else {
-            throw DeskError("当前是非空草稿，停止。")
+        func requireEmptyForm(_ page: CreatorPage) throws -> Field {
+            guard let title = page.heading, let editor = page.editor else { throw DeskError("编辑区消失。") }
+            try editor.requireBlank()
+            try title.requireBlank()
+            return title
         }
+        _ = try requireEmptyForm(initial)
+        pause(0.5)
+        let settled = try read(CreatorPage.composer,account:job.account,timeout:5,until:uploaded)
+        let title = try requireEmptyForm(settled)
         try guardFocus()
         try title.el.put("AXValue",d.title as CFString)
         let ready = try read(CreatorPage.composer,account:job.account,timeout:5) {
-            $0.heading?.value == d.title && $0.editor?.value.isEmpty == true
+            uploaded($0) && $0.heading?.value == d.title
         }
         guard let editor = ready.editor else { throw DeskError("编辑区消失。") }
+        try editor.requireBlank()
         try editor.el.put("AXFocused",kCFBooleanTrue)
         pause(0.25)
+        guard let live = try page([CreatorPage.composer]), live.signedIn(job.account), uploaded(live),
+              live.heading?.value == d.title, let body = live.editor, CFEqual(body.el,editor.el)
+        else { throw DeskError("草稿或编辑区发生变化，停止。") }
+        try body.requireBlank()
         guard let f = focused, CFEqual(f,editor.el) else { throw DeskError("正文区域未获得焦点。") }
         try paste(d.body)
         _ = try read(CreatorPage.composer,account:job.account,timeout:6) { p in
