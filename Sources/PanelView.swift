@@ -1,0 +1,474 @@
+import SwiftUI
+
+@MainActor
+struct PanelView: View {
+    @ObservedObject var desk: Desk
+    @FocusState private var editing: Bool
+
+    private var working: Bool {
+        [.listening, .observing, .thinking, .executing, .speaking].contains(desk.phase)
+    }
+
+    private var hasResult: Bool {
+        desk.phase != .idle || !desk.title.isEmpty || !desk.message.isEmpty || !desk.suggestions.isEmpty
+    }
+
+    private var tint: Color {
+        switch desk.phase {
+        case .failed: return Ink.coral
+        case .review: return Ink.gold
+        default: return Ink.mint
+        }
+    }
+
+    private var phaseName: String {
+        switch desk.phase {
+        case .idle: return hasResult ? "结果" : "待命"
+        case .listening: return "正在聆听"
+        case .observing: return "正在查看"
+        case .thinking: return "正在思考"
+        case .review: return "等待确认"
+        case .executing: return "正在执行"
+        case .speaking: return "正在朗读"
+        case .failed: return "未能完成"
+        }
+    }
+
+    var body: some View {
+        Group {
+            if desk.expanded {
+                expanded
+            } else {
+                compact
+            }
+        }
+        .frame(width: 480)
+        .fixedSize(horizontal: false, vertical: true)
+        .font(.system(size: 13))
+        .foregroundStyle(Ink.cream)
+        .background {
+            ZStack {
+                Ink.graphite
+                RadialGradient(colors: [Ink.mint.opacity(0.09), .clear],
+                               center: .topLeading, startRadius: 0, endRadius: 235)
+            }
+        }
+        .clipShape(silhouette)
+        .overlay {
+            silhouette.strokeBorder(
+                LinearGradient(colors: [.white.opacity(0.23), .white.opacity(0.08)],
+                               startPoint: .topLeading, endPoint: .bottomTrailing),
+                lineWidth: 1
+            ).allowsHitTesting(false)
+        }
+        .environment(\.colorScheme, .dark)
+        .onChange(of: desk.expanded, initial: true) { _, expanded in editing = expanded }
+        .onChange(of: desk.focusTick) { editing = desk.expanded }
+    }
+
+    private var silhouette: RoundedRectangle {
+        RoundedRectangle(cornerRadius: desk.expanded ? 23 : 30, style: .continuous)
+    }
+
+    private var compact: some View {
+        HStack(spacing: 8) {
+            Button(action: desk.toggleSize) {
+                HStack(spacing: 10) {
+                    Mark()
+                    Text("Apxel Desk").font(.system(size: 15, weight: .semibold))
+                        .fixedSize()
+                    wave.frame(minWidth: 56, maxWidth: 135).frame(height: 32)
+                    Text(desk.watching ? "正在跟随" : (desk.phase == .idle && !desk.title.isEmpty ? desk.title : phaseName))
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(tint)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.down").foregroundStyle(Ink.muted)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("展开 Apxel Desk")
+            if desk.phase == .listening { microphone }
+            if working || desk.phase == .review || desk.watching { stop }
+        }
+        .padding(.leading, 16)
+        .padding(.trailing, 13)
+        .frame(height: 56)
+    }
+
+    private var expanded: some View {
+        VStack(spacing: 16) {
+            header
+            if hasResult { result } else { welcome }
+            composer
+            if !desk.access {
+                HStack(spacing: 7) {
+                    Image(systemName: "lock").foregroundStyle(Ink.muted)
+                    Text("读取和操作窗口控件需要辅助功能权限")
+                        .foregroundStyle(Ink.muted)
+                    Spacer()
+                    Button(action: desk.permission) {
+                        Text("去授权").foregroundStyle(Ink.mint)
+                            .padding(.horizontal, 7).frame(height: 23)
+                    }
+                    .buttonStyle(DeskButton(.subtle))
+                    .help("打开系统设置中的辅助功能权限")
+                }
+                .font(.system(size: 12))
+                .padding(.horizontal, 4)
+            }
+        }
+        .padding(18)
+    }
+
+    private var header: some View {
+        HStack(spacing: 4) {
+            Mark().padding(.trailing, 6)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Apxel Desk").font(.system(size: 16, weight: .semibold))
+                Text(verbatim: desk.watching ? "跟随中 · 本机" : (desk.studio && desk.context != nil ? desk.visionStatus : desk.model))
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Ink.muted)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(desk.model)
+            }
+            Spacer(minLength: 4)
+            icon(desk.speak ? "speaker.wave.2.fill" : "speaker.slash",
+                 desk.speak ? "关闭自动朗读" : "开启自动朗读",
+                 color: desk.speak ? Ink.mint : Ink.muted) { desk.speak.toggle() }
+            Menu {
+                Button(desk.watching ? "停止跟随窗口" : "跟随目标窗口", systemImage: "rectangle.dashed.badge.record", action: desk.toggleWatch)
+                    .disabled(working || desk.phase == .review)
+                Toggle("图片用 \(desk.visionName) 分析", isOn: $desk.studio)
+                    .disabled(working || desk.phase == .review)
+                Button("清空对话", systemImage: "trash", action: desk.clear)
+                    .disabled(working || desk.phase == .review)
+                Divider()
+                Button("退出 Apxel Desk", systemImage: "power", action: desk.quit)
+            } label: {
+                Image(systemName: "ellipsis").frame(width: 28, height: 28).contentShape(Rectangle())
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .foregroundStyle(Ink.muted)
+            .accessibilityLabel("更多操作")
+            .help("跟随窗口、MiniCPM-o 看图、清空和退出")
+            icon("chevron.up", "收起面板", action: desk.toggleSize)
+            icon("xmark", "隐藏面板", action: desk.hide)
+        }
+    }
+
+    private var welcome: some View {
+        VStack(spacing: 12) {
+            wave.frame(width: 316, height: 60)
+                .accessibilityHidden(true)
+            Text("想让我帮你做什么？")
+                .font(.system(size: 19, weight: .medium))
+            HStack(spacing: 8) {
+                example("打开计算器", "plus.forwardslash.minus")
+                if desk.access { example("标出搜索", "scope") }
+                else { example("起草会议通知", "square.and.pencil") }
+                if desk.access { example("解释这个窗口", "macwindow") }
+                else { example("打开访达", "macwindow") }
+            }
+            .padding(.top, 3)
+        }
+        .padding(.vertical, 5)
+    }
+
+    private func example(_ input: String, _ symbol: String) -> some View {
+        Button { desk.example(input) } label: {
+            HStack(spacing: 6) {
+                Image(systemName: symbol).foregroundStyle(Ink.mint)
+                Text(input)
+            }
+            .font(.system(size: 12.5, weight: .medium))
+            .padding(.horizontal, 11)
+            .frame(height: 31)
+        }
+        .buttonStyle(DeskButton(.chip))
+    }
+
+    private var wave: some View {
+        VoiceRibbon(phase: desk.phase, level: desk.listeningLevel)
+            .accessibilityHidden(true)
+    }
+
+    private var result: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                if working {
+                    wave.frame(width: 78, height: 26)
+                } else {
+                    Image(systemName: desk.phase == .failed ? "exclamationmark.circle" :
+                            (desk.phase == .review ? "hand.raised" : "text.bubble"))
+                        .foregroundStyle(tint)
+                }
+                Text(verbatim: desk.title.isEmpty ? phaseName : desk.title)
+                    .font(.system(size: 15, weight: .semibold))
+                    .lineLimit(2)
+                    .help(desk.title.isEmpty ? phaseName : desk.title)
+                Spacer(minLength: 0)
+                if working || desk.watching { stop }
+            }
+            if !desk.message.isEmpty || !desk.suggestions.isEmpty {
+                ViewThatFits(in: .vertical) {
+                    details.fixedSize(horizontal: false, vertical: true)
+                    ScrollView { details.padding(.trailing, 6) }
+                }
+                .frame(maxHeight: 186)
+            }
+            if desk.phase == .review {
+                HStack(spacing: 8) {
+                    Text("等待确认").foregroundStyle(tint).font(.system(size: 12))
+                    Spacer()
+                    stop
+                    Button(action: desk.confirm) {
+                        Label("确认执行", systemImage: "checkmark")
+                            .font(.system(size: 13, weight: .semibold))
+                            .padding(.horizontal, 13).frame(height: 32)
+                    }
+                    .buttonStyle(DeskButton(.primary))
+                    .disabled(!desk.prompt.isEmpty)
+                    .help("仅确认上方预览。修改指令后请按回车重新提交。")
+                }
+            }
+        }
+        .padding(.horizontal, 5)
+    }
+
+    private var details: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            if !desk.message.isEmpty {
+                Text(verbatim: desk.message)
+                    .font(.system(size: 14))
+                    .lineSpacing(4)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            ForEach(desk.suggestions) { item in
+                Button { desk.select(item.id) } label: {
+                    HStack(spacing: 9) {
+                        Image(systemName: item.symbol).frame(width: 18).foregroundStyle(Ink.mint)
+                        Text(verbatim: item.title).lineLimit(2).multilineTextAlignment(.leading)
+                        Spacer(minLength: 5)
+                        Image(systemName: "chevron.right").font(.caption).foregroundStyle(Ink.muted)
+                    }
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 9)
+                }
+                .buttonStyle(DeskButton(.chip))
+                .disabled(working)
+                .help(item.title)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var composer: some View {
+        VStack(spacing: 12) {
+            HStack(spacing: 10) {
+                if let image = desk.context {
+                    HStack(spacing: 2) {
+                        Image(nsImage: image)
+                            .resizable().scaledToFit().frame(width: 47, height: 34)
+                            .clipShape(RoundedRectangle(cornerRadius: 5))
+                            .accessibilityLabel("已附图片")
+                        icon("xmark.circle.fill", "移除图片", action: desk.clearImage)
+                            .disabled(working || desk.phase == .review)
+                    }
+                }
+                if desk.phase == .listening {
+                    Text("点 ✓ 结束录音并转写")
+                        .foregroundStyle(Ink.muted)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    TextField("输入指令或提问", text: $desk.prompt,
+                              prompt: Text("输入指令或提问…").foregroundColor(Ink.muted))
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 15))
+                        .focused($editing)
+                        .onSubmit { if desk.canSend { desk.send() } }
+                }
+            }
+            .padding(.horizontal, 4)
+            .frame(minHeight: 25)
+            HStack(spacing: 4) {
+                Group {
+                    icon("viewfinder", "框选屏幕区域", action: desk.capture)
+                    icon("photo", "添加本地图片", action: desk.attach)
+                    icon("list.bullet.rectangle", desk.access ? "查看当前窗口控件" : "需要先授权辅助功能",
+                         action: desk.inspect)
+                        .disabled(!desk.access)
+                    Divider().frame(height: 14).padding(.horizontal, 4)
+                    Button(action: desk.retarget) {
+                        HStack(spacing: 5) {
+                            Image(systemName: "macwindow")
+                            Text(verbatim: desk.target).lineLimit(1).truncationMode(.middle)
+                            Image(systemName: "arrow.clockwise").font(.system(size: 10))
+                        }
+                        .font(.system(size: 12))
+                        .foregroundStyle(Ink.muted)
+                        .padding(.horizontal, 6).frame(height: 28)
+                    }
+                    .buttonStyle(DeskButton(.subtle))
+                    .help("当前目标为「\(desk.target)」。点按以更新为最近的前台应用")
+                }
+                .disabled(working || desk.phase == .review)
+                Spacer(minLength: 3)
+                microphone
+                Button(action: desk.send) {
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 16, weight: .bold))
+                        .frame(width: 33, height: 33)
+                }
+                .buttonStyle(DeskButton(.primary))
+                .disabled(!desk.canSend)
+                .accessibilityLabel("发送")
+                .help("发送（Return）")
+            }
+        }
+        .padding(11)
+        .background(.white.opacity(0.047), in: RoundedRectangle(cornerRadius: 15))
+        .overlay {
+            RoundedRectangle(cornerRadius: 15)
+                .strokeBorder(editing ? Ink.mint.opacity(0.60) : .white.opacity(0.14))
+                .allowsHitTesting(false)
+        }
+    }
+
+    private var microphone: some View {
+        let recording = desk.phase == .listening
+        let hint = recording ? "结束录音并转写" : "开始语音输入"
+        return Button(action: desk.microphone) {
+            Image(systemName: recording ? "checkmark" : "mic.fill")
+                .font(.system(size: 15, weight: .medium))
+                .frame(width: 33, height: 33)
+        }
+        .buttonStyle(DeskButton(recording ? .primary : .chip))
+        .disabled(working && !recording && desk.phase != .speaking && desk.phase != .thinking)
+        .accessibilityLabel(hint)
+        .help(hint)
+    }
+
+    private var stop: some View {
+        let cancel = desk.phase == .review || desk.phase == .listening
+        return Button(action: desk.stop) {
+            HStack(spacing: 5) {
+                Image(systemName: cancel ? "xmark" : "stop.fill").font(.system(size: 10, weight: .semibold))
+                Text(cancel ? "取消" : "停止")
+            }
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(cancel ? Ink.cream : Ink.coral)
+            .padding(.horizontal, 10)
+            .frame(height: 30)
+        }
+        .buttonStyle(DeskButton(.chip))
+        .help(cancel ? "取消当前操作（Esc）" : "停止当前任务（Esc）")
+    }
+
+    private func icon(_ symbol: String, _ hint: String, color: Color = Ink.muted,
+                      action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(color)
+                .frame(width: 29, height: 29)
+        }
+        .buttonStyle(DeskButton(.subtle))
+        .accessibilityLabel(hint)
+        .help(hint)
+    }
+}
+
+private enum Ink {
+    static let graphite = Color(red: 0.086, green: 0.099, blue: 0.110)
+    static let cream = Color(red: 0.975, green: 0.959, blue: 0.913)
+    static let muted = Color(red: 0.704, green: 0.740, blue: 0.743)
+    static let mint = Color(red: 0.46, green: 0.969, blue: 0.79)
+    static let aqua = Color(red: 0.35, green: 0.84, blue: 0.97)
+    static let gold = Color(red: 1, green: 0.803, blue: 0.51)
+    static let coral = Color(red: 1, green: 0.60, blue: 0.54)
+}
+
+private struct DeskButton: ButtonStyle {
+    enum Kind { case subtle, chip, primary }
+    var kind: Kind
+    @State private var hovering = false
+    @Environment(\.isEnabled) private var enabled
+
+    init(_ kind: Kind) { self.kind = kind }
+
+    func makeBody(configuration: Configuration) -> some View {
+        let fill = kind == .primary ? Ink.mint : Color.white.opacity(kind == .chip ? 0.072 : 0)
+        let shape = RoundedRectangle(cornerRadius: kind == .primary ? 12 : 9, style: .continuous)
+        configuration.label
+            .foregroundStyle(kind == .primary ? Ink.graphite : Ink.cream)
+            .contentShape(shape)
+            .background(fill, in: shape)
+            .background(.white.opacity(hovering && enabled ? 0.09 : 0), in: shape)
+            .overlay { shape.strokeBorder(.white.opacity(kind == .chip ? 0.07 : 0)) }
+            .brightness(configuration.isPressed ? -0.13 : 0)
+            .opacity(enabled ? 1 : 0.40)
+            .onHover { hovering = $0 }
+    }
+}
+
+private struct Mark: View {
+    var body: some View {
+        Canvas { context, _ in
+            var arch = Path()
+            arch.move(to: CGPoint(x: 4, y: 26))
+            arch.addCurve(to: CGPoint(x: 21, y: 9),
+                          control1: CGPoint(x: 11, y: 16), control2: CGPoint(x: 16, y: -1))
+            arch.addLine(to: CGPoint(x: 30, y: 26))
+            context.stroke(arch, with: .linearGradient(
+                Gradient(colors: [Ink.mint, Ink.aqua]), startPoint: CGPoint(x: 4, y: 0),
+                endPoint: CGPoint(x: 30, y: 24)), style: StrokeStyle(lineWidth: 4.3, lineCap: .round))
+            var crossbar = Path()
+            crossbar.move(to: CGPoint(x: 13, y: 24))
+            crossbar.addQuadCurve(to: CGPoint(x: 29, y: 14), control: CGPoint(x: 23, y: 23))
+            context.stroke(crossbar, with: .color(Ink.mint), style: StrokeStyle(lineWidth: 3.8, lineCap: .round))
+        }
+        .frame(width: 34, height: 34)
+        .accessibilityHidden(true)
+    }
+}
+
+private struct VoiceRibbon: View {
+    let phase: Phase
+    let level: Double
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let animate = !reduceMotion && phase != .idle && phase != .review && phase != .failed
+        TimelineView(.animation(minimumInterval: 1 / 24, paused: !animate)) { tick in
+            Canvas { context, size in
+                let t = animate ? tick.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 120) : 0
+                let gain = phase == .listening ? 0.16 + 0.84 * min(1, max(0, level)) : 0.84
+                let colors = Gradient(colors: [Ink.aqua.opacity(0), Ink.aqua, Ink.mint, Ink.aqua.opacity(0)])
+                let shade = GraphicsContext.Shading.linearGradient(colors, startPoint: .zero,
+                                                                    endPoint: CGPoint(x: size.width, y: 0))
+                for line in 0..<12 {
+                    var path = Path()
+                    let offset = Double(line) / 11
+                    for step in 0...140 {
+                        let x = Double(step) / 140
+                        let envelope = pow(sin(x * .pi), 2)
+                        let crest = sin(16 * x - 3.4 * t + 2.6 * offset)
+                        let ripple = cos(28 * x + 2 * t - 3.3 * offset)
+                        let signal = (0.65 * crest + 0.35 * ripple) * envelope
+                        let point = CGPoint(x: size.width * x, y: size.height * (0.5 + 0.48 * gain * signal))
+                        if step == 0 { path.move(to: point) } else { path.addLine(to: point) }
+                    }
+                    context.opacity = line == 0 || line == 11 ? 0.93 : 0.29
+                    context.stroke(path, with: shade, lineWidth: line == 0 ? 1.65 : 0.85)
+                }
+            }
+        }
+    }
+}
