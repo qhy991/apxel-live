@@ -1,4 +1,4 @@
-//! MiniCPM-o 4.5's Qwen3 transformer, with one request's K/V on Metal.
+//! MiniCPM-o 4.5's Qwen3 transformer on Metal.
 use crate::weights::{Linear, Weights};
 use apxinf_core::{Error, Result};
 use apxinf_mlx::{greedy_token_arrays, Array, Compiled, MlxDType, Stream};
@@ -9,10 +9,28 @@ const KV_HEADS: usize = 8;
 const HIDDEN: usize = QUERY_HEADS * HEAD_DIM;
 const EPS: f32 = 1e-6;
 const CONTEXT: usize = 4096;
+const MAX_PREFIX: usize = 512;
 
+#[derive(Clone)]
 struct Kv {
     keys: Array,
     values: Array,
+}
+
+struct VisualPrefix {
+    embeddings: Vec<f32>,
+    cache: Vec<Kv>,
+}
+
+impl VisualPrefix {
+    fn matches(&self, rows: &[f32]) -> bool {
+        self.embeddings.len() == rows.len()
+            && self
+                .embeddings
+                .iter()
+                .zip(rows)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+    }
 }
 
 pub struct Decoder {
@@ -20,6 +38,7 @@ pub struct Decoder {
     weights: Weights,
     swiglu: Compiled,
     cache: Vec<Kv>,
+    prefix: Option<VisualPrefix>,
 }
 
 impl Decoder {
@@ -38,11 +57,15 @@ impl Decoder {
             weights,
             swiglu,
             cache: Vec::new(),
+            prefix: None,
         })
     }
 
-    pub fn reset(&mut self) {
+    pub fn reset(&mut self, keep_prefix: bool) {
         self.cache.clear();
+        if !keep_prefix {
+            self.prefix = None;
+        }
     }
 
     fn lookup(&self, ids: &[i32]) -> Result<Array> {
@@ -63,18 +86,28 @@ impl Decoder {
         self.lookup(ids)?.to_f32_vec()
     }
 
-    pub fn prefill(&mut self, embeddings: &[f32]) -> Result<u32> {
-        self.reset();
+    pub fn prefill(&mut self, embeddings: &[f32], prefix: usize) -> Result<(u32, usize)> {
         let rows = embeddings.len() / HIDDEN;
-        if !(1..=CONTEXT).contains(&rows) || embeddings.len() % HIDDEN != 0 {
-            return Err(Error::Contract(
-                "expected 1..4096 MiniCPM-o embedding rows of width 4096",
-            ));
+        if !(1..=CONTEXT).contains(&rows) || embeddings.len() % HIDDEN != 0 || prefix >= rows {
+            return Err(Error::Contract("invalid MiniCPM-o prefill or empty suffix"));
         }
-        self.forward(
-            Array::from_f32(&self.stream, &[rows, HIDDEN], embeddings)?,
-            0,
-        )
+        let prefix = if prefix <= MAX_PREFIX { prefix } else { 0 };
+        let (visual, suffix) = embeddings.split_at(prefix * HIDDEN);
+        let hit = self.prefix.as_ref().is_some_and(|p| p.matches(visual));
+        self.reset(hit);
+        if let Some(saved) = &self.prefix {
+            self.cache.clone_from(&saved.cache);
+        } else if prefix > 0 {
+            let input = Array::from_f32(&self.stream, &[prefix, HIDDEN], visual)?;
+            self.transform(input, 0)?;
+            self.prefix = Some(VisualPrefix {
+                embeddings: visual.to_vec(),
+                cache: self.cache.clone(),
+            });
+        }
+        let input = Array::from_f32(&self.stream, &[rows - prefix, HIDDEN], suffix)?;
+        let token = self.forward(input, prefix)?;
+        Ok((token, if hit { prefix } else { 0 }))
     }
 
     pub fn next(&mut self, id: u32) -> Result<u32> {
@@ -90,7 +123,7 @@ impl Decoder {
         self.forward(self.lookup(&[id as i32])?.cast(MlxDType::F32)?, pos)
     }
 
-    fn forward(&mut self, mut x: Array, pos: usize) -> Result<u32> {
+    fn transform(&mut self, mut x: Array, pos: usize) -> Result<Array> {
         let rows = x.shape()[0];
         let offset = Array::from_i32(&self.stream, &[1], &[pos as i32])?;
         let mut pending = Vec::with_capacity(self.weights.layers.len());
@@ -142,6 +175,13 @@ impl Decoder {
             x = x.add(&layer.down.project(&activated)?)?;
         }
 
+        self.cache = pending;
+        Ok(x)
+    }
+
+    fn forward(&mut self, x: Array, pos: usize) -> Result<u32> {
+        let x = self.transform(x, pos)?;
+        let rows = x.shape()[0];
         // Only the last position predicts the next token. Never allocate T x vocabulary.
         let last = x
             .slice_axis(0, rows - 1, rows)?
@@ -149,10 +189,10 @@ impl Decoder {
             .cast(MlxDType::F16)?;
         let logits = self.weights.head.project(&last)?;
         let (_, checked) = greedy_token_arrays(&logits)?;
-        let mut outputs = Vec::with_capacity(1 + 2 * pending.len());
+        let mut outputs = Vec::with_capacity(1 + 2 * self.cache.len());
         outputs.push(checked.clone());
         outputs.extend(
-            pending
+            self.cache
                 .iter()
                 .flat_map(|kv| [kv.keys.clone(), kv.values.clone()]),
         );
@@ -161,7 +201,6 @@ impl Decoder {
         if id as usize >= self.weights.embed.rows() {
             return Err(Error::Contract("MiniCPM-o returned invalid logits"));
         }
-        self.cache = pending;
         Ok(id)
     }
 }

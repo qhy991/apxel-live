@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <fstream>
 #include <iostream>
 #include <memory>
 #include <stdexcept>
@@ -18,9 +19,9 @@ bool omni_image_embed_make_chunks_with_filename(vision_ctx *, int, std::string, 
 extern "C" {
 int32_t desk_load(const char *);
 int32_t desk_embed(const int32_t *, size_t, float *);
-int32_t desk_prefill(const float *, size_t);
+int32_t desk_prefill(const float *, size_t, size_t, size_t *);
 int32_t desk_decode(uint32_t);
-int32_t desk_reset();
+int32_t desk_reset(bool);
 }
 
 using json = nlohmann::json;
@@ -63,6 +64,20 @@ struct Prompt {
     }
 };
 
+struct Frame {
+    std::string jpeg;
+    std::vector<std::vector<float>> chunks;
+};
+
+static std::string frame_bytes(const std::string &file) {
+    std::ifstream in(file, std::ios::binary | std::ios::ate);
+    const auto length = in.tellg();
+    if (length <= 0 || length > 16 * 1024 * 1024) throw std::runtime_error("image length");
+    std::string bytes(static_cast<size_t>(length), '\0');
+    if (!in.seekg(0).read(bytes.data(), length)) throw std::runtime_error("image read");
+    return bytes;
+}
+
 struct Engine {
     std::string root;
     std::unique_ptr<llama_model, decltype(&llama_model_free)> tokenizer{nullptr, llama_model_free};
@@ -71,6 +86,12 @@ struct Engine {
     const llama_vocab *vocab = nullptr;
     llama_token speech_eos;
     int layers;
+    Frame cached;
+
+    void clear_frame() {
+        cached = {};
+        if (desk_reset(false) < 0) throw std::runtime_error("reset");
+    }
 
     explicit Engine(const std::string &weights) : root(weights) {
         const auto file = root + "/MiniCPM-o-4_5-Q4_K_M.gguf";
@@ -103,6 +124,11 @@ struct Engine {
         const auto start = Clock::now();
         const std::string dir = request.at("directory");
         const bool spoken = !request.contains("question");
+        const bool agent = !spoken && request.value("agent", false);
+        const auto file = dir + "/in_0001.jpg";
+        auto jpeg = agent ? frame_bytes(file) : std::string{};
+        const bool frame_hit = agent && jpeg == cached.jpeg;
+        if (!frame_hit && !cached.jpeg.empty()) clear_frame();
         int audio_tokens = 0;
         Prompt p(vocab);
         if (spoken) {
@@ -119,9 +145,13 @@ struct Engine {
         } else {
             p.text("<|im_start|>user\n");
         }
-        std::vector<std::vector<float>> images;
-        if (!omni_image_embed_make_chunks_with_filename(vision.get(), threads, dir + "/in_0001.jpg", images)
-            || images.empty()) throw std::runtime_error("image encode");
+        Frame scratch;
+        auto &images = agent ? cached.chunks : scratch.chunks;
+        if (!frame_hit) {
+            if (!omni_image_embed_make_chunks_with_filename(vision.get(), threads, file, images)
+                || images.empty()) throw std::runtime_error("image encode");
+            if (agent) cached.jpeg = std::move(jpeg);
+        }
         for (size_t i = 0; i < images.size(); ++i) {
             if (images[i].size() % width) throw std::runtime_error("image shape");
             p.text(i ? "<slice>" : "<image>");
@@ -129,6 +159,7 @@ struct Engine {
             p.text(i ? "</slice>" : "</image>");
         }
         if (images.size() > 1) p.text("\n");
+        const size_t prefix = agent ? p.size() : 0;
         if (spoken) {
             p.text("<|audio_start|>");
             audio_tokens = add_audio(p, dir + "/in_0001.wav");
@@ -140,7 +171,8 @@ struct Engine {
         p.text("<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n");
         p.fill();
         const auto encoded = Clock::now();
-        auto token = desk_prefill(p.rows.data(), p.size());
+        size_t reused = 0;
+        auto token = desk_prefill(p.rows.data(), p.size(), prefix, &reused);
         const auto first = Clock::now();
         std::string answer;
         int count = 0;
@@ -152,13 +184,19 @@ struct Engine {
             if (spoken && answer.find_first_not_of("0123456789 \n\t\r") != std::string::npos) break;
             token = desk_decode(token);
         }
-        const auto peak = desk_reset();
+        const auto peak = desk_reset(agent);
         if (peak <= 0) throw std::runtime_error("reset");
         const int64_t encoding = std::chrono::duration_cast<std::chrono::milliseconds>(encoded - start).count();
-        return {{"text",answer}, {"prefill",p.size()}, {"images",images.size()}, {"audio_tokens",audio_tokens},
+        json result = {{"text",answer}, {"prefill",p.size()}, {"images",images.size()}, {"audio_tokens",audio_tokens},
                 {"layers",layers}, {"backend","apxinf-metal"}, {"selector","apxinf-mlx"}, {"mlx_peak_mib",peak},
                 {"encode_ms",encoding}, {"prefill_ms",std::chrono::duration_cast<std::chrono::milliseconds>(first - encoded).count()},
                 {"decode_ms",elapsed(first)}, {"generated",count}};
+        if (agent) {
+            result["frame_hit"] = frame_hit;
+            result["kv_rows_reused"] = reused;
+            result["visual_rows"] = prefix;
+        }
+        return result;
     }
 };
 
@@ -174,7 +212,7 @@ int main(int argc, char **argv) {
             try {
                 result = model.run(json::parse(line));
             } catch (const std::length_error &e) {
-                if (desk_reset() < 0) return 4;
+                model.clear_frame();
                 result = {{"limit",e.what()}};
             }
             std::cout.flush();

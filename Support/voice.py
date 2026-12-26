@@ -80,7 +80,13 @@ class Engine:
 
 def answer(line, engine):
     request = json.loads(line)
-    if not isinstance(request, dict) or set(request) not in ({"audio","image"}, {"question","image"}):
+    if not isinstance(request, dict):
+        raise ValueError()
+    agent = "agent" in request
+    if agent:
+        if PUBLISHER or request["agent"] is not True or set(request) != {"agent","question","image"}:
+            raise ValueError()
+    elif set(request) not in ({"audio","image"}, {"question","image"}):
         raise ValueError()
     image = base64.b64decode(request["image"], validate=True)
     if not image.startswith(b"\xff\xd8\xff") or not image.endswith(b"\xff\xd9"):
@@ -102,6 +108,8 @@ def answer(line, engine):
             if not isinstance(question, str) or not question.strip() or len(question) > 1500:
                 raise ValueError()
             prompt["question"] = question
+            if agent:
+                prompt["agent"] = True
         start = time.monotonic()
         result = engine.infer(prompt)
         if result.get("event") == "limit":
@@ -110,6 +118,8 @@ def answer(line, engine):
                       run_ms=round((time.monotonic() - start) * 1000))
     text = result["text"].strip()
     if not text or ("audio" in request and not re.fullmatch(r"0|[1-9][0-9]*", text)):
+        if agent:
+            engine.close()
         return {"event":"error","text":"MiniCPM-o 没有返回有效结果，未执行。"}
     result["text"] = text
     return result

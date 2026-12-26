@@ -1,4 +1,4 @@
-//! The worker owns one Metal stream. Each request starts with fresh KV state.
+//! One worker owns one Metal stream and at most one reusable visual prefix.
 mod decode;
 mod weights;
 
@@ -71,14 +71,22 @@ pub unsafe extern "C" fn desk_embed(ids: *const i32, n: usize, output: *mut f32)
 
 /// # Safety
 /// The prompt buffer contains n contiguous text, image and audio embeddings.
+/// reused receives the number of rows restored from the cached visual prefix.
 #[no_mangle]
-pub unsafe extern "C" fn desk_prefill(data: *const f32, n: usize) -> i32 {
-    if data.is_null() || !(1..=4096).contains(&n) {
+pub unsafe extern "C" fn desk_prefill(
+    data: *const f32,
+    n: usize,
+    prefix: usize,
+    reused: *mut usize,
+) -> i32 {
+    if data.is_null() || reused.is_null() || !(1..=4096).contains(&n) {
         return -1;
     }
     with_model(|model| {
         let rows = unsafe { std::slice::from_raw_parts(data, n * 4096) };
-        Ok(model.prefill(rows)? as i32)
+        let (id, hits) = model.prefill(rows, prefix)?;
+        unsafe { *reused = hits };
+        Ok(id as i32)
     })
 }
 
@@ -88,9 +96,9 @@ pub extern "C" fn desk_decode(id: u32) -> i32 {
 }
 
 #[no_mangle]
-pub extern "C" fn desk_reset() -> i32 {
+pub extern "C" fn desk_reset(keep_prefix: bool) -> i32 {
     with_model(|model| {
-        model.reset();
+        model.reset(keep_prefix);
         Ok((memory_stats()?.peak_bytes >> 20) as i32)
     })
 }
