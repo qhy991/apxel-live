@@ -6,14 +6,15 @@
 <key>CFBundleDisplayName</key><string>Apxel Live</string>
 <key>CFBundleExecutable</key><string>ApxelDesk</string>
 <key>CFBundleIconFile</key><string>Desk.icns</string>
-<key>CFBundleVersion</key><string>1</string>
-<key>CFBundleShortVersionString</key><string>0.5.0</string>
+<key>CFBundleVersion</key><string>2</string>
+<key>CFBundleShortVersionString</key><string>0.6.0</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>LSUIElement</key><true/>
 <key>NSPrincipalClass</key><string>NSApplication</string>
-<key>NSMicrophoneUsageDescription</key><string>按住快捷键或点麦克风录一条指令。开启语音停止后，任务期间仅在本机监听停止口令。</string>
-<key>NSSpeechRecognitionUsageDescription</key><string>在设备端识别指令类型和停止口令。</string>
+<key>NSMicrophoneUsageDescription</key><string>录入语音指令。开启语音停止后，任务期间在本机监听暂停或改口指令。</string>
+<key>NSSpeechRecognitionUsageDescription</key><string>在本机识别电脑任务、暂停与改口指令。</string>
+<key>NSAccessibilityUsageDescription</key><string>读取前台窗口控件，并执行已确认任务中的点击、按键和输入。</string>
 <key>NSAudioCaptureUsageDescription</key><string>只使用麦克风输入语音，不录制其他应用的音频。</string>
 </dict></plist>

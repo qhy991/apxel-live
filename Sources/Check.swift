@@ -1,7 +1,7 @@
 import AppKit
 
 extension DeskApp {
-    private func save(_ name: String) async throws {
+    func save(_ name: String) async throws {
         try await Task.sleep(for:.milliseconds(180))
         size(center:false)
         host.layoutSubtreeIfNeeded()

@@ -18,11 +18,22 @@ final class Inference {
     private var response: ((Update) -> Void)?
     private var timer: Timer?
     private enum Route {
-        case qwen, vision, voice
+        case qwen, vision, voice, agent
         var usesMiniCPM: Bool { self != .qwen }
     }
     private var route = Route.qwen
     private var idle: Timer?
+    private let pressure = DispatchSource.makeMemoryPressureSource(eventMask:.critical, queue:.main)
+
+    init() {
+        pressure.setEventHandler { [weak self] in
+            guard let self, self.route.usesMiniCPM, self.child != nil else { return }
+            self.fail("系统内存压力过高，已释放本地模型。请稍后继续。")
+        }
+        pressure.resume()
+    }
+
+    deinit { pressure.cancel() }
     private static var checkpoint: URL? {
         let home = FileManager.default.homeDirectoryForCurrentUser
         return ["Models/Qwen3-0.6B", "Research/checkpoints/Qwen3-0.6B-c1899de2"]
@@ -40,6 +51,19 @@ final class Inference {
 
     func voice(_ wav: Data, image: Data, receive: @escaping (Update) -> Void) {
         start(["audio": wav.base64EncodedString(), "image": image.base64EncodedString()], route: .voice, receive: receive)
+    }
+
+    func plan(_ jpeg: Data, prompt: String) async throws -> String {
+        try Task.checkCancellation()
+        return try await withCheckedThrowingContinuation { continuation in
+            start(["image":jpeg.base64EncodedString(), "question":prompt, "agent":true],route:.agent) { update in
+                switch update {
+                case .done(let line): continuation.resume(returning:line)
+                case .failed(let reason): continuation.resume(throwing:DeskError(reason))
+                case .partial: break
+                }
+            }
+        }
     }
 
     private func start(_ request: [String: Any], route: Route, receive: @escaping (Update) -> Void) {
@@ -187,11 +211,13 @@ final class Inference {
 
     private func fail(_ text: String) {
         let cb = response
+        response = nil
         cancel()
         cb?(.failed(text))
     }
 
     func cancel() {
+        let interrupted = route == .agent ? response : nil
         idle?.invalidate()
         timer?.invalidate()
         response = nil
@@ -203,5 +229,6 @@ final class Inference {
         input = nil
         if let p = child, p.isRunning { p.terminate() }
         child = nil
+        interrupted?(.failed("电脑任务已中断。"))
     }
 }
