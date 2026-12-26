@@ -31,7 +31,7 @@ final class Inference {
     }
 
     static let localVision: String? = {
-        let path = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Research/minicpm-o/perf/desk-vision.py").path
+        let path = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Research/minicpm-o/perf/desk-minicpm.py").path
         return FileManager.default.isReadableFile(atPath: path) ? path : nil
     }()
 
@@ -64,7 +64,7 @@ final class Inference {
                 } else {
                     p.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
                     p.arguments = ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=9", "-o", "ClearAllForwardings=yes",
-                                   "mac-studio6", "/usr/bin/python3 ~/Research/minicpm-o/perf/desk-vision.py"]
+                                   "mac-studio6", "/usr/bin/python3 ~/Research/minicpm-o/perf/desk-minicpm.py"]
                 }
             } else {
                 guard let root = Self.checkpoint else { throw DeskError("未找到本机模型，请检查 ~/Models/Qwen3-0.6B。") }
@@ -125,6 +125,19 @@ final class Inference {
                 write(data, to: input)
             case "partial": response?(.partial(text))
             case "done":
+                if remote {
+                    guard let model = event["model"] as? String, model == "MiniCPM-o-4_5-Q4_K_M.gguf",
+                          let tokens = event["prefill"] as? Int, tokens > 0,
+                          let images = event["images"] as? Int, images > 0 else {
+                        fail("无法确认 MiniCPM-o 4.5 推理结果，已停止。")
+                        return
+                    }
+                    if CommandLine.arguments.dropFirst().first?.hasPrefix("--check") == true {
+                        let wait = event["wait_ms"] as? Int ?? -1
+                        let run = event["run_ms"] as? Int ?? -1
+                        print("model=\(model) tokens=\(tokens) images=\(images) wait_ms=\(wait) run_ms=\(run) raw=\(text.debugDescription)")
+                    }
+                }
                 timer?.invalidate()
                 let cb = response
                 response = nil

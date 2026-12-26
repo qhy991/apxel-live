@@ -5,7 +5,7 @@ enum Intent {
     case draft(String, generate: Bool)
     case point(String), press(String), type(String), explain, chat
 
-    private static let apps = [
+    static let apps = [
         ("计算器","com.apple.calculator",["计算器","calculator"]),
         ("文本编辑","com.apple.TextEdit",["文本编辑","文本编辑器","textedit"]),
         ("访达","com.apple.finder",["访达","finder"]),

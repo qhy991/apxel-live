@@ -75,7 +75,7 @@ struct PanelView: View {
             Button(action: desk.toggleSize) {
                 HStack(spacing: 10) {
                     Mark()
-                    Text("Apxel Desk").font(.system(size: 15, weight: .semibold))
+                    Text("Apxel Desk · Mini").font(.system(size: 15, weight: .semibold))
                         .fixedSize()
                     wave.frame(minWidth: 56, maxWidth: 135).frame(height: 32)
                     Text(desk.watching ? "正在跟随" : (desk.phase == .idle && !desk.title.isEmpty ? desk.title : phaseName))
@@ -102,10 +102,10 @@ struct PanelView: View {
             header
             if hasResult { result } else { welcome }
             composer
-            if !desk.access {
+            if !desk.access && !desk.localChat {
                 HStack(spacing: 7) {
                     Image(systemName: "lock").foregroundStyle(Ink.muted)
-                    Text("读取和操作窗口控件需要辅助功能权限")
+                    Text("读取和操作控件需要开启辅助功能")
                         .foregroundStyle(Ink.muted)
                     Spacer()
                     Button(action: desk.permission) {
@@ -126,8 +126,8 @@ struct PanelView: View {
         HStack(spacing: 4) {
             Mark().padding(.trailing, 6)
             VStack(alignment: .leading, spacing: 2) {
-                Text("Apxel Desk").font(.system(size: 16, weight: .semibold))
-                Text(verbatim: desk.watching ? "跟随中 · 本机" : (desk.studio && desk.context != nil ? desk.visionStatus : desk.model))
+                Text("Apxel Desk · Mini").font(.system(size: 16, weight: .semibold))
+                Text(verbatim: desk.watching ? "跟随中 · 本机" : desk.model)
                     .font(.system(size: 11.5))
                     .foregroundStyle(Ink.muted)
                     .lineLimit(1)
@@ -141,7 +141,7 @@ struct PanelView: View {
             Menu {
                 Button(desk.watching ? "停止跟随窗口" : "跟随目标窗口", systemImage: "rectangle.dashed.badge.record", action: desk.toggleWatch)
                     .disabled(working || desk.phase == .review)
-                Toggle("图片用 \(desk.visionName) 分析", isOn: $desk.studio)
+                Button(desk.localChat ? "切到 MiniCPM-o 4.5 操作电脑" : "切到本机 Qwen3 问答", action: desk.switchMode)
                     .disabled(working || desk.phase == .review)
                 Button("清空对话", systemImage: "trash", action: desk.clear)
                     .disabled(working || desk.phase == .review)
@@ -165,14 +165,18 @@ struct PanelView: View {
         VStack(spacing: 12) {
             wave.frame(width: 316, height: 60)
                 .accessibilityHidden(true)
-            Text("想让我帮你做什么？")
+            Text(desk.localChat ? "想问点什么？" : "想让我帮你做什么？")
                 .font(.system(size: 19, weight: .medium))
             HStack(spacing: 8) {
-                example("打开计算器", "plus.forwardslash.minus")
-                if desk.access { example("标出搜索", "scope") }
-                else { example("起草会议通知", "square.and.pencil") }
-                if desk.access { example("解释这个窗口", "macwindow") }
-                else { example("打开访达", "macwindow") }
+                if desk.localChat {
+                    example("怎样整理会议记录？", "square.and.pencil")
+                } else {
+                    example("打开计算器", "plus.forwardslash.minus")
+                    if desk.access { example("标出搜索", "scope") }
+                    else { example("起草会议通知", "square.and.pencil") }
+                    if desk.access { example("解释这个窗口", "macwindow") }
+                    else { example("打开访达", "macwindow") }
+                }
             }
             .padding(.top, 3)
         }
@@ -227,7 +231,7 @@ struct PanelView: View {
                     Spacer()
                     stop
                     Button(action: desk.confirm) {
-                        Label("确认执行", systemImage: "checkmark")
+                        Label(desk.reviewLabel, systemImage: "checkmark")
                             .font(.system(size: 13, weight: .semibold))
                             .padding(.horizontal, 13).frame(height: 32)
                     }
@@ -288,7 +292,7 @@ struct PanelView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 } else {
                     TextField("输入指令或提问", text: $desk.prompt,
-                              prompt: Text("输入指令或提问…").foregroundColor(Ink.muted))
+                              prompt: Text(desk.localChat || desk.context != nil ? "输入问题…" : "输入操作目标…").foregroundColor(Ink.muted))
                         .textFieldStyle(.plain)
                         .font(.system(size: 15))
                         .focused($editing)
@@ -303,7 +307,7 @@ struct PanelView: View {
                     icon("photo", "添加本地图片", action: desk.attach)
                     icon("list.bullet.rectangle", desk.access ? "查看当前窗口控件" : "需要先授权辅助功能",
                          action: desk.inspect)
-                        .disabled(!desk.access)
+                        .disabled(!desk.access || desk.localChat)
                     Divider().frame(height: 14).padding(.horizontal, 4)
                     Button(action: desk.retarget) {
                         HStack(spacing: 5) {

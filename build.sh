@@ -5,7 +5,7 @@ export MLX_ROOT="${MLX_ROOT:-$HOME/Agent4Kernel/apxinf-metal/devlocal/upstream-p
 if [[ ! -d Brain/apxinf ]]; then
     ln -s "${APXINF_ROOT:-$HOME/Agent4Kernel/.worktrees/minicpm-inference-load}" Brain/apxinf
 fi
-app="$PWD/build/Apxel Desk.app"
+app="$PWD/build/Apxel Desk MiniCPM.app"
 base="$app/Contents"
 mkdir -p "$base"/{MacOS,Resources,Frameworks}
 cargo build --manifest-path Brain/Cargo.toml --locked --offline --release -j 4

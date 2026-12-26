@@ -5,10 +5,28 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
 import tempfile
 import time
+
+
+MODEL = "MiniCPM-o-4_5-Q4_K_M.gguf"
+
+
+def busy(signum, frame):
+    raise TimeoutError()
+
+
+def final_answer(text):
+    text = text.strip()
+    if text.startswith("<think>"):
+        _, _, text = text.partition("</think>")
+        text = text.strip()
+    if not text or "<think>" in text or "</think>" in text:
+        raise ValueError()
+    return text
 
 
 def answer():
@@ -22,28 +40,36 @@ def answer():
         path = Path(tmp) / "frame.jpg"
         path.write_bytes(jpeg)
         start = time.monotonic()
-        while True:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except BlockingIOError:
-                if time.monotonic() - start > 10:
-                    raise TimeoutError()
-                time.sleep(.25)
-        run = subprocess.run(["/bin/bash", directory / "perf/mtmd/ask.sh", "4_5", path, question],
-                             cwd=directory, env={**os.environ, "FUSED":"1", "GGML_METAL_NO_RESIDENCY":"1"},
-                             capture_output=True, stdin=subprocess.DEVNULL, timeout=50, text=True)
+        signal.signal(signal.SIGALRM, busy)
+        signal.alarm(45)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        finally:
+            signal.alarm(0)
+        waited = time.monotonic() - start
+        prompt = Path(tmp) / "question.txt"
+        prompt.write_text(question, encoding="utf-8")
+        weights = directory / "MiniCPM-o-4_5-gguf"
+        command = [directory / "perf/mtmd/llama-mtmd-fused",
+                   "-m", weights / MODEL, "--mmproj", weights / "vision/MiniCPM-o-4_5-vision-F16.gguf",
+                   "--image", path, "-f", prompt, "--offline", "-lv", "4", "-ngl", "99",
+                   "-c", "4096", "-b", "2048", "-ub", "2048", "-n", "96", "--temp", "0", "--seed", "42"]
+        run = subprocess.run(command, cwd=directory,
+                             env={**os.environ, "GGML_METAL_NO_RESIDENCY":"1"},
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, timeout=min(50, 60 - waited), text=True)
         if run.returncode:
             raise RuntimeError()
-        match = re.search(r'MTMD_FUSED tokens=\d+ images=\d+\s*(.*?)\n[\d.]+ I llama_perf_context_print:', run.stdout, re.S)
-        if not match or not match[1].strip():
+        match = re.search(r'MTMD_FUSED tokens=(\d+) images=(\d+)\s*(.*?)\n[\d.]+ I llama_perf_context_print:', run.stdout, re.S)
+        if not match:
             raise RuntimeError()
-        return match[1].strip()
+        return {"event": "done", "model": MODEL, "text": final_answer(match[3]),
+                "prefill": int(match[1]), "images": int(match[2]),
+                "wait_ms": round(waited * 1000), "run_ms": round((time.monotonic() - start - waited) * 1000)}
 
 
 if __name__ == "__main__":
     try:
-        print(json.dumps({"event": "done", "text": answer()}, ensure_ascii=False))
+        print(json.dumps(answer(), ensure_ascii=False))
     except (TimeoutError, subprocess.TimeoutExpired):
         print(json.dumps({"event": "error", "text": "Mac Studio 正忙，请稍后再试。"}))
     except Exception:

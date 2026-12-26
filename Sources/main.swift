@@ -43,7 +43,7 @@ final class DeskApp: NSObject, NSApplicationDelegate {
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
         panel.collectionBehavior = [.canJoinAllSpaces,.fullScreenAuxiliary,.ignoresCycle]
-        panel.title = "Apxel Desk"
+        panel.title = "Apxel Desk MiniCPM"
         panel.acceptsMouseMovedEvents = true
         host.sizingOptions = [.intrinsicContentSize]
         panel.contentView = host
@@ -51,14 +51,14 @@ final class DeskApp: NSObject, NSApplicationDelegate {
             DispatchQueue.main.async { self?.scheduleLayout() }
         }
         size(center:true)
-        if ["--check", "--check-ocr", "--check-studio"].contains(mode) {
+        if ["--check", "--check-ocr", "--check-studio", "--check-minicpm", "--check-minicpm-ax"].contains(mode) {
             Task { await check(studio:mode == "--check-studio") }
             return
         }
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         status = item
-        item.button?.image = NSImage(systemSymbolName:"waveform.circle.fill", accessibilityDescription:"Apxel Desk")
-        item.button?.toolTip = "Apxel Desk  ⌃⌥空格"
+        item.button?.image = NSImage(systemSymbolName:"waveform.badge.magnifyingglass", accessibilityDescription:"Apxel Desk MiniCPM")
+        item.button?.toolTip = "Apxel Desk MiniCPM  ⌃⌥M"
         item.button?.target = self
         item.button?.action = #selector(toggle)
         item.button?.sendAction(on: [.leftMouseUp,.rightMouseUp])
@@ -68,7 +68,7 @@ final class DeskApp: NSObject, NSApplicationDelegate {
             DispatchQueue.main.async { (NSApp.delegate as? DeskApp)?.toggle() }
             return noErr
         }, 1, &event, nil, &hotHandler)
-        let result = RegisterEventHotKey(UInt32(kVK_Space), UInt32(controlKey | optionKey),
+        let result = RegisterEventHotKey(UInt32(kVK_ANSI_M), UInt32(controlKey | optionKey),
             EventHotKeyID(signature:0x41505844,id:1),GetApplicationEventTarget(),0,&key)
         if result != noErr { item.button?.toolTip = "Apxel Desk · 快捷键已被占用"; state.title = "快捷键已被占用，请使用菜单栏图标。" }
         if let monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown,.mouseMoved], handler: { [weak self] e in
@@ -110,7 +110,7 @@ final class DeskApp: NSObject, NSApplicationDelegate {
     @objc func toggle() {
         if NSApp.currentEvent?.type == .rightMouseUp {
             let menu = NSMenu()
-            for (title,action) in [("显示 Apxel Desk",#selector(show)),("退出",#selector(terminateDesk))] {
+            for (title,action) in [("显示 Apxel Desk MiniCPM",#selector(show)),("退出",#selector(terminateDesk))] {
                 let item = menu.addItem(withTitle:title,action:action,keyEquivalent:"")
                 item.target = self
             }
