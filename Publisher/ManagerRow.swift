@@ -3,23 +3,33 @@ import ApplicationServices
 
 enum EditLookup {
     case found(Field)
-    case unrevealed(Field)
+    case unrevealed(Field, [Field])
 }
 
 private let editNames = ["编辑","编辑笔记","修改笔记","编辑内容","修改内容","修改标题","编辑标题"]
 private let destructive = ["删除","取消定时","取消发布","立即发布","撤销定时"]
 private let scheduled = ["已定时","定时发布","待发布"]
 private let rowActions = editNames + destructive + scheduled + [
-    "修改","更多","更多操作","修改时间","修改定时时间","数据分析","仅支持在App编辑","仅支持在APP编辑"
+    "修改","更多","更多操作","设置","权限设置","修改时间","修改定时时间","数据分析","仅支持在App编辑","仅支持在APP编辑"
 ]
+
+private func actionName(_ value: String) -> String {
+    value.replacing(#/[\s\u{200B}-\u{200D}\u{2060}\u{FEFF}\u{FE0F}]+/#, with:"")
+        .replacing(#/^\p{Co}+|\p{Co}+$/#, with:"")
+}
 
 private extension Field {
     var rowLabel: String { name.trimmingCharacters(in:.whitespacesAndNewlines) }
 
+    var marksNote: Bool {
+        role == "AXStaticText" && (scheduled.contains(actionName(rowLabel)) ||
+            rowLabel.contains(#/[0-9]{4}-[0-9]{2}-[0-9]{2}/#))
+    }
+
     var actionLabels: [String] {
-        guard ["AXButton","AXLink","AXGroup"].contains(role) else { return [rowLabel] }
+        guard ["AXButton","AXLink","AXGroup","AXImage"].contains(role) else { return [actionName(rowLabel)] }
         return [rowLabel, value, el.string("AXDescription"), el.string("AXHelp")]
-            .map { $0.trimmingCharacters(in:.whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            .map(actionName).filter { !$0.isEmpty }
     }
 
     func showsTitle(_ title: String) -> Bool {
@@ -60,11 +70,15 @@ private func titleFields(_ title: String, in fields: [Field]) -> [Field] {
 }
 
 extension CreatorPage {
+    static func isEditLabel(_ value: String) -> Bool {
+        editNames.contains(actionName(value))
+    }
+
     func managerTitleCount(_ title: String) -> Int {
         location.path == Self.manager ? titleFields(title,in:items).count : 0
     }
 
-    func titleEditControl(title: String) throws -> EditLookup {
+    func titleEditControl(title: String, diagnose: Bool = true) throws -> EditLookup {
         guard location.path == Self.manager else { throw DeskError("当前页面不是笔记管理。") }
         let targets = titleFields(title,in:items)
         guard targets.count == 1, let anchor = targets.first else {
@@ -81,14 +95,21 @@ extension CreatorPage {
             let matches = titleFields(title,in:fields)
             guard let parent = fields.first, !fields.dropFirst().contains(where:{ ["AXRow","AXListItem"].contains($0.role) }),
                   matches.count == 1, CFEqual(matches[0].el,anchor.el) else { boundary = "list"; break }
-            let text = fields.filter { $0.role == "AXStaticText" }.map(\.rowLabel)
-            let dates = text.filter { $0.contains(#/[0-9]{4}-[0-9]{2}-[0-9]{2}/#) }
-            let statuses = text.filter { scheduled.contains($0) }
-            guard dates.count <= 1, statuses.count <= 1 else { boundary = "multiple"; break }
+            let markers = fields.filter(\.marksNote)
+            let statuses = markers.filter { scheduled.contains(actionName($0.rowLabel)) }.count
+            guard statuses <= 1, markers.count - statuses <= 1 else { boundary = "multiple"; break }
             let isRow = ["AXListItem","AXRow"].contains(owner.role)
+            if !isRow, let branch = titleBranch.last, !markers.isEmpty, owner.kids.contains(where:{ child in
+                guard !CFEqual(child,branch.el), child.role == "AXGroup" else { return false }
+                let sibling = Field.tree(child)
+                return sibling.contains(where:\.marksNote) && sibling.contains(where:{
+                    ["AXHeading","AXStaticText","AXLink"].contains($0.role) && !$0.marksNote &&
+                        !$0.rowLabel.isEmpty && !rowActions.contains(actionName($0.rowLabel))
+                })
+            }) { boundary = "neighbor"; break }
             titleBranch.append(parent)
-            if isRow || !dates.isEmpty || !statuses.isEmpty { row = fields }
-            if isRow || fields.contains(where:{ destructive.contains($0.rowLabel) }) { boundary = "row"; break }
+            if isRow || !markers.isEmpty { row = fields }
+            if isRow || fields.contains(where:{ destructive.contains(actionName($0.rowLabel)) }) { boundary = "row"; break }
         }
         var controls = [String]()
         var edits = [Field]()
@@ -96,10 +117,10 @@ extension CreatorPage {
             let labels = field.actionLabels
             if let name = labels.first(where:rowActions.contains) {
                 controls.append("\(field.role)/\(name)" + (field.enabled ? "" : "/disabled"))
-            } else if ["AXButton","AXLink","AXMenuButton","AXPopUpButton"].contains(field.role) {
+            } else if ["AXButton","AXLink","AXMenuButton","AXPopUpButton","AXImage"].contains(field.role) {
                 controls.append("\(field.role)/" + (labels.isEmpty ? "unnamed" : "other"))
             }
-            guard ["AXButton","AXLink","AXStaticText","AXGroup"].contains(field.role),
+            guard ["AXButton","AXLink","AXStaticText","AXGroup","AXImage"].contains(field.role),
                   labels.contains(where:editNames.contains) else { continue }
             guard labels.allSatisfy(editNames.contains), field.enabled,
                   !titleBranch.contains(where:{ CFEqual($0.el,field.el) }) else {
@@ -112,8 +133,12 @@ extension CreatorPage {
             return !edits.contains { CFEqual($0.el,parent) }
         }
         guard !unique.isEmpty else {
-            logStep("MANAGER titleRole=\(anchor.role) boundary=\(boundary) fields=\(row.count) actions=" + controls.prefix(18).joined(separator:" "))
-            return .unrevealed(anchor)
+            if diagnose {
+                let roles = Dictionary(grouping:row,by:\.role).map { "\($0.key)=\($0.value.count)" }.sorted()
+                logStep("MANAGER titleRole=\(anchor.role) boundary=\(boundary) fields=\(row.count) " +
+                    roles.joined(separator:" ") + " actions=" + controls.prefix(18).joined(separator:" "))
+            }
+            return .unrevealed(anchor,row)
         }
         guard unique.count == 1, let edit = unique.first, let owner = row.first else {
             throw DeskError("目标笔记含有多个编辑入口。")
