@@ -57,6 +57,22 @@ def add(path):
     print("已投递", dest.name, flush=True)
 
 
+def retry(name):
+    if name != Path(name).name:
+        raise ValueError("只能重试待核对目录中的文件")
+    held = ROOT / "待核对" / name
+    source = digest(held)
+    job = JOBS / ("job." + source)
+    receipt = json.loads((job / "receipt.json").read_bytes())
+    if ((JOBS / (source + ".submitted")).exists() or receipt["sourceDigest"] != source or
+            receipt["state"] not in ("configuring", "checking_preview", "starting_browser",
+                                     "choosing_images", "uploading", "verified", "awaiting_accessibility")):
+        raise ValueError("无法确认上次任务未提交")
+    os.link(held, INBOX / name)
+    held.unlink()
+    print("重新投递", name)
+
+
 def stage(path, source, account, tool):
     job = JOBS / ("job." + source)
     if job.is_symlink() or (JOBS / (source + ".submitted")).exists():
@@ -166,13 +182,15 @@ def main(argv):
         if argv[:1] == ["--add"] and len(argv) > 1:
             for filename in argv[1:]:
                 add(Path(filename).absolute())
+        elif len(argv) == 2 and argv[0] == "--retry":
+            retry(argv[1])
         elif len(argv) == 2 and argv[0] == "--prepare":
             for path in archives(INBOX):
                 stage(path, digest(path), argv[1], HERE.parent / "build/publisher/ApxelPrepare")
         elif len(argv) == 2 and argv[0] == "--run":
             run(argv[1])
         else:
-            sys.exit("Usage: inbox.py --discover | --add ZIP ... | --install ACCOUNT | --prepare ACCOUNT | --run ACCOUNT")
+            sys.exit("Usage: inbox.py --discover | --add ZIP ... | --retry NAME | --install ACCOUNT | --prepare ACCOUNT | --run ACCOUNT")
 
 
 if __name__ == "__main__":

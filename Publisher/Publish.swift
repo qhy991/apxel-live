@@ -102,7 +102,8 @@ extension CreatorPage {
         let until = ProcessInfo.processInfo.systemUptime + 25
         var success = false
         while ProcessInfo.processInfo.systemUptime < until {
-            if let page = try chrome.page([CreatorPage.success,CreatorPage.composer]) {
+            if let page = try chrome.page([CreatorPage.success,CreatorPage.composer,CreatorPage.manager]) {
+                if page.location.path == CreatorPage.manager { break }
                 if page.location.path == CreatorPage.success && (page.contains("发布成功") || page.contains("定时成功")) ||
                     page.location.path == CreatorPage.composer && page.location.query?.contains("published=true")==true && page.heading==nil {
                     success = true
@@ -114,13 +115,18 @@ extension CreatorPage {
             pause(0.32)
         }
         if success { pause(5.4) }
-        else { throw DeskError("未取得定时回执。请在笔记管理核实，禁止重新发布。") }
-        try chrome.route(CreatorPage.manager)
+        if try chrome.page([CreatorPage.manager]) == nil {
+            guard success || (try? chrome.page([CreatorPage.success])) != nil else {
+                throw DeskError("未取得定时回执。请在笔记管理核实，禁止重新发布。")
+            }
+            try chrome.route(CreatorPage.manager)
+        }
         let page=try chrome.read(CreatorPage.manager,account:job.account,timeout:24) { $0.contains(job.draft.title) }
         let matches=page.labels.filter { $0.contains(job.draft.title) }
         guard matches.count==1 else { throw DeskError("列表中无法唯一核对笔记。") }
         let matched = matches[0].contains(plan.slot)
         logStep("MANAGER listed timeMatched=\(matched) scheduledLabel=\(matches[0].contains("定时"))")
+        guard success || matched else { throw DeskError("笔记管理未核实预约时间。请核对，禁止重新提交。") }
         try job.save(matched ? "scheduled" : "listed",plan)
     }
 }
@@ -173,6 +179,10 @@ extension CreatorPage {
             }
             if let session = CGSessionCopyCurrentDictionary() as? [String:Any], session["CGSSessionScreenIsLocked"] as? Bool == true {
                 try job.save("waiting_unlock")
+                return
+            }
+            if try CalendarPlan(jobs: jobs, account: job.account).next() == nil {
+                try job.save("waiting_slot")
                 return
             }
             try job.save("starting_browser")

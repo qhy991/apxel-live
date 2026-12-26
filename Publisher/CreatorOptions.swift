@@ -15,7 +15,9 @@ private extension Field {
             (groupPrompts.contains(option) || groupPrompts.contains(placeholder))
     }
     var isGroupName: Bool {
-        option == infraGroup || (value == infraGroup && groupInput)
+        option == infraGroup || (value == infraGroup && groupInput) ||
+            (option.hasPrefix(infraGroup) && option.dropFirst(infraGroup.count)
+                .wholeMatch(of:#/\s*[(（][0-9]+\s*人[）)]/#) != nil)
     }
 }
 
@@ -49,8 +51,10 @@ private extension CreatorPage {
         guard targets.count == 1, let i = targets.first, !panel.contains(where:\.isGroupPrompt) else { return false }
         let item = panel[i]
         if item.groupInput && item.value == infraGroup { return true }
-        return i > 0 && groupLabels.contains(panel[i-1].option) &&
-            ["AXButton", "AXStaticText", "AXGroup", "AXPopUpButton"].contains(item.role)
+        guard ["AXButton", "AXStaticText", "AXGroup", "AXPopUpButton"].contains(item.role) else { return false }
+        if i > 0 && groupLabels.contains(panel[i-1].option) { return true }
+        return panel[..<i].contains { $0.option == "添加组件" } &&
+            panel[(i+1)...].contains { $0.option == "更多设置" }
     }
 
     func logOptions(_ stage: String) {
@@ -149,27 +153,38 @@ extension CreatorChrome {
                 guard let open = try picker(current), open.enabled else { throw DeskError("未找到选择群聊入口。") }
                 guard !current.settings.contains(where:\.isGroupName) else { throw DeskError("选择群聊前已有同名项，停止。") }
                 let before = current
-                try click(open.el)
-                let choice: Field = try waitUntil(6,"未找到完整匹配的 Agent4Infra 群聊。") {
+                try clickGroupControl(open)
+                var searched = false
+                let choice: Field = try waitUntil(8,"未找到完整匹配的 Agent4Infra 群聊。") {
                     current = try form()
                     let matches = current.items.filter { item in
-                        item.option == infraGroup && item.role != "AXTextField" &&
+                        item.isGroupName && item.role != "AXTextField" &&
                             !before.items.contains { CFEqual($0.el,item.el) }
                     }
                     guard matches.count <= 1 else { throw DeskError("存在同名群聊，停止。") }
+                    if matches.isEmpty, !searched, let focus = focused,
+                       let search = current.items.first(where:{ CFEqual($0.el,focus) && $0.role == "AXTextField" }),
+                       search.value.isEmpty, search.enabled,
+                       search.caption.contains("群聊") || (!before.items.contains { CFEqual($0.el,focus) } && search.caption.contains("搜索")) {
+                        guard let f = focused, CFEqual(f,search.el) else { throw DeskError("群聊搜索焦点已变化。") }
+                        searched = true
+                        try paste(infraGroup)
+                        logStep("OPTIONS group search")
+                    }
                     return matches.first
                 }
                 guard choice.enabled else { throw DeskError("群聊不可选。") }
+                logStep("OPTIONS group candidate matched")
                 let confirm = current.items.filter { item in
                     item.role == "AXButton" && ["确认","确定"].contains(item.option) &&
                         !before.items.contains { CFEqual($0.el,item.el) }
                 }
                 guard confirm.count <= 1 else { throw DeskError("群聊确认入口不唯一。") }
-                try click(choice.el)
+                try clickGroupControl(choice)
                 current = try form()
                 if let button = confirm.first,
                    let live = current.items.first(where:{ CFEqual($0.el,button.el) && $0.option == button.option && $0.enabled }) {
-                    try click(live.el)
+                    try clickGroupControl(live)
                 }
                 try blur()
                 current = try form()
