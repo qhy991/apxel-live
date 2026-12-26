@@ -13,5 +13,5 @@ cat >"$lab/Contents/Info.plist" <<'PLIST'
 <key>NSPrincipalClass</key><string>NSApplication</string>
 </dict></plist>
 PLIST
-swiftc -swift-version 5 -target arm64-apple-macosx14.0 -warnings-as-errors Tests/ComputerLab.swift -o "$lab/Contents/MacOS/ApxelLab"
+swiftc -parse-as-library -swift-version 5 -target arm64-apple-macosx14.0 -warnings-as-errors Tests/ComputerLab.swift -o "$lab/Contents/MacOS/ApxelLab"
 codesign -f -s - "$lab"
