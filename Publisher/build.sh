@@ -8,7 +8,9 @@ compile_publisher() {
     swiftc -swift-version 5 -target arm64-apple-macosx14.0 -warnings-as-errors Sources/ActionCard.swift Sources/Inference.swift Publisher/Chrome.swift Publisher/Draft.swift Publisher/PublisherBrain.swift "$@"
 }
 compile_publisher Publisher/Prepare.swift -o "$out/ApxelPrepare"
-compile_publisher Publisher/Composer.swift Publisher/Publish.swift -o "$app/Contents/MacOS/ApxelPublisher"
+compile_publisher Publisher/CalendarPlan.swift Publisher/Composer.swift Publisher/CreatorOptions.swift Publisher/Publish.swift -o "$app/Contents/MacOS/ApxelPublisher"
+cp "$out/ApxelPrepare" "$app/Contents/MacOS/"
+cp Publisher/prepare.py Publisher/inbox.py "$app/Contents/Resources/"
 cp "$HOME/Applications/Apxel Voice Local.app/Contents/Resources/Desk.icns" "$app/Contents/Resources/"
 cp Publisher/Info.plist "$app/Contents/Info.plist"
 codesign --force --sign - "$app"

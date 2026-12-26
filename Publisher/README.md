@@ -1,29 +1,54 @@
 # Apxel Publisher
 
-这个本机任务只向指定的小红书创作账号发布一个图文压缩包。普通 Apxel Voice Local 的网页操作限制不变。发布器会使用当前 Chrome 登录状态，独占一个新窗口。准备期间不会请求网页权限。
+把一篇笔记的 ZIP 放进 `~/Apxel/待发布`，即授权 Apxel 用已配置的账号公开定时发布这篇笔记。双击「Apxel Publisher」可打开投递箱。常驻服务不会监控「下载」文件夹。
 
-## 运行
+## 投递和排期
 
-先确认当前 Chrome 已登录目标账号。准备好按 01 至 18 连续编号的 PNG 或 JPEG 卡片和一份 UTF-8 文案。压缩包可包含少于 18 张图片，首张为封面。文案可以用「标题」「正文」「话题」分段。若没有合适的标题，Apxel 使用本机 MiniCPM-o 4.5 读取封面和文案拟题。
+一个 ZIP 放 1 至 18 张从 01 起连续编号的 PNG 或 JPEG 卡片，首图为封面。再附一份 UTF-8 文案，可用「标题」「正文」「话题」分段。多个文本文件时请把要用的文案命名为 `copywriting.txt`。标题不合适时，本机模型会读取封面和文案拟题。
 
-在仓库根目录运行以下命令会实际提交公开笔记。第二个参数要与创作平台上显示的完整账号名一致。
+- 登录 Mac 后，服务在投递箱变化时启动，每分钟也检查一次。队列依次运行。Mac 需要解锁，Chrome 需要登录指定账号。处理时请勿切换窗口。Apxel 会使用并清空本次粘贴的剪贴板内容，原剪贴板不会恢复。
+- Apxel 从次日开始查找未来七天内北京时间 12:00 或 20:00 的空位，每个账号每天最多两篇。没有空位就留在投递箱。它会核对本机提交记录和笔记管理页可见的时间，无法阻止其他设备另行发帖。
+- 本机 MiniCPM-o 4.5 根据标题和正文判断是否与 AI Infra 相关。相关笔记必须在创作页选中同名的 Agent4Infra 群聊。程序会在提交前重新核对账号、标题、正文、图片、公开可见、群聊和定时时间。任何一项未通过都会停止。
+- 只有小红书接受定时任务后，才由平台负责到点发送。移动本地 ZIP 不能取消平台已接受的任务。如需更改，先去小红书的笔记管理查看。
+
+## 查看结果
+
+打开 `~/Apxel/投递记录.txt`。平台已接受的材料移到「已排期」。需要处理的材料移到「待核对」。如已尝试提交，程序禁止自动重发。只在确认未提交且已排除问题后，再把材料移回「待发布」。
+
+本机任务在 `~/Library/Application Support/Apxel Publisher/Jobs/`。文件夹包含图片、草稿、分类结果和 `receipt.json`，请妥善保管。每次点击前独占写入与压缩包摘要对应的 `.submitted` 标记。即使运行中断，也会保留该时段。不要删除标记或重新打包绕过检查。
+
+| 回执状态 | 含义 |
+| --- | --- |
+| prepared / waiting_unlock / waiting_slot | 等待运行、解锁或可用时段 |
+| awaiting_accessibility / starting_browser | 等待辅助功能授权或正在打开 Chrome |
+| choosing_images / uploading / configuring | 正在选图、填写文案或配置定时和群聊 |
+| checking_preview / verified | 核对预览或已核对，尚无平台回执 |
+| submitting | 可能已提交。先检查笔记管理，禁止重发 |
+| accepted | 看到了平台成功回执 |
+| listed | 成功后在管理页找到唯一同名笔记，未核实列表中的具体时刻 |
+| scheduled | 在管理页核对到同名笔记和预约时间 |
+
+以上状态都不保证平台审核通过或已公开可读。
+
+## 构建与安装
+
+构建需要 Swift、系统 Python 3 和已安装的 Apxel Voice Local。推理进程在禁网沙盒里运行，浏览器通过 macOS 辅助功能与小红书创作服务平台交互。以下命令从仓库根目录运行。
 
 ```sh
-Publisher/publish.sh "$HOME/Downloads/cards.zip" '创作平台显示的账号名'
+Publisher/build.sh
+/usr/bin/python3 -I Publisher/check_prepare.py
 ```
 
-仅检查和解压、准备草稿时，改用 `Publisher/stage.sh`，参数相同。这个命令不会打开 Chrome。任务目录保存在 `~/Library/Application Support/Apxel Publisher/Jobs/`，包含解压的图片、输入、草稿和本地状态文件。请保护这些文件。
+构建产物为 `build/publisher/Apxel Publisher.app`。将应用安装在 `~/Applications/`。更新临时签名后，macOS 可能要求重新开启这个应用的辅助功能权限。以下命令会启用登录后自动处理，并开始提交投递箱中已有的 ZIP。
 
-第一次使用时，macOS 会单独请求 Apxel Publisher 的辅助功能授权。程序等待 10 分钟。授权后程序自动继续。操作期间切换窗口会中断任务，发布前请保持 Chrome 在前台。输入正文时程序使用系统剪贴板并清空本次粘贴的内容，不恢复先前剪贴板。
+```sh
+/usr/bin/python3 -I "$HOME/Applications/Apxel Publisher.app/Contents/Resources/inbox.py" --install '创作平台上的完整账号名'
+```
 
-## 核验和停止条件
+暂停服务前请先等当前任务完成。暂停后，重新执行上面的安装命令恢复。若要长期停用，还需将对应的 plist 移出 LaunchAgents 文件夹。
 
-准备组件验证有序文件、图像可解码性、标题、正文长度和话题上限。本机推理组件运行在禁网沙盒内。浏览器只通过 macOS 辅助功能和键盘操作，目标是小红书创作服务平台。模型在实际页面选项中选择图文模式和提交动作。
+```sh
+launchctl bootout "gui/$(id -u)/com.apxel.Desk.Publisher.Queue"
+```
 
-上传后，程序会重新读取标题和正文。编辑器的换行及空白字符不计为文字。若正文框返回已知提示语，程序会先聚焦并重新读取。提示语仍在时，必须同时确认网页正文字数为零。发现已有文字或无法核实时，保留草稿并停止。发布前仍会核对账号、图片、可见范围、正文、预览和模型选择。遇到未匹配的话题时，保留正文中的原始标签。
-
-`receipt.json` 是程序记录的最后一个状态。出现 `awaiting_accessibility` 表示还没有开始操作浏览器。`choosing_images` 表示正在选择文件，`uploading` 表示等待网页确认图片和填写文案，`checking_preview` 表示正在核对填写后的发布预览。出现 `verified` 表示内容核对通过，尚未确认平台接收。程序在点击前独占写入与压缩包摘要对应的提交标记。出现 `submitting` 时可能已提交，先查笔记管理，切勿重新提交。出现 `accepted` 表示程序看到了成功回执，`in_review` 表示在列表核实了同标题笔记处于审核中，`listed` 表示找到了笔记但未确认公开可读。近期同名笔记会阻止发送。重新打包的文件可能具有不同摘要。
-
-## 构建
-
-构建依赖本机的 Swift 工具链、系统 Python 3 和已安装的 Apxel Voice Local。运行 `Publisher/build.sh` 在 `build/publisher` 中生成准备工具和签名的应用。发布入口使用安装在 `~/Applications/Apxel Publisher.app` 的版本。重新构建不会覆盖已授权的应用。替换临时签名的应用可能需要在 macOS 上重新授权。
+手动单篇入口为 `Publisher/publish.sh /绝对路径/cards.zip '完整账号名'`，执行相同的定时核验。只准备材料时用 `Publisher/stage.sh`，参数相同，不会打开 Chrome。

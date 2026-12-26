@@ -1,9 +1,9 @@
 import AppKit
 import ApplicationServices
 
-private let infraGroup = "Agent4Infra"
+private let infraGroup = Appointment.group
 private let groupLabels = ["关联群聊", "群聊"]
-private let groupPrompts = ["选择群聊", "请选择群聊", "添加群聊"]
+private let groupPrompts = ["选择群聊", "请选择群聊", "添加群聊", "选择关联群聊", "请选择关联群聊"]
 
 private extension Field {
     var option: String { name.trimmingCharacters(in:.whitespacesAndNewlines) }

@@ -1,0 +1,179 @@
+"""Apxel Publisher. Accept explicit ZIPs and service the user's drop folder."""
+from datetime import datetime
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import plistlib
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = Path(__file__).resolve().parent
+APP = Path.home() / "Applications/Apxel Publisher.app"
+JOBS = Path.home() / "Library/Application Support/Apxel Publisher/Jobs"
+ROOT = Path.home() / "Apxel"
+INBOX = ROOT / "待发布"
+LABEL = "com.apxel.Desk.Publisher.Queue"
+
+
+def archives(folder):
+    files = (item for item in folder.iterdir()
+             if not item.name.startswith(".") and item.suffix.lower() == ".zip"
+             and not item.is_symlink() and item.is_file())
+    return sorted(files, key=lambda p: (p.stat().st_birthtime, p.name))
+
+
+def discover():
+    for path in archives(Path.home() / "Downloads"):
+        since = datetime.fromtimestamp(path.stat().st_birthtime)
+        if since.date() == datetime.now().date() and "cards" in path.stem.lower():
+            print(since.isoformat(timespec="seconds"), path.name)
+
+
+def digest(path):
+    if path.suffix.lower() != ".zip" or path.is_symlink() or not path.is_file():
+        raise ValueError("请选择 ZIP 文件")
+    if not 0 < path.stat().st_size <= 256 * 1024 * 1024:
+        raise ValueError("压缩包大小无效")
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def add(path):
+    source = digest(path)
+    if (JOBS / (source + ".submitted")).exists():
+        raise ValueError("本素材已有提交记录")
+    dest = INBOX / path.name
+    if path != dest:
+        with tempfile.TemporaryDirectory(dir=INBOX) as temp:
+            copy = Path(temp) / path.name
+            shutil.copyfile(path, copy)
+            if digest(copy) != source:
+                raise ValueError("复制期间压缩包发生变化")
+            os.link(copy, dest)
+    print("已投递", dest.name, flush=True)
+
+
+def stage(path, source, account, tool):
+    job = JOBS / ("job." + source)
+    if job.is_symlink() or (JOBS / (source + ".submitted")).exists():
+        raise ValueError("已提交或任务路径异常")
+    job.mkdir(mode=0o700, exist_ok=True)
+    manifest = job / "input.json"
+    if not manifest.exists():
+        subprocess.run(["/usr/bin/python3", "-I", str(HERE / "prepare.py"), str(path), str(job)], check=True)
+    if json.loads(manifest.read_bytes())["sourceDigest"] != source:
+        raise ValueError("压缩包在准备期间发生变化")
+    with (job / "prepare.log").open("a") as log:
+        subprocess.run([str(tool), str(job), account, "--classify"], stdout=log,
+                       stderr=subprocess.STDOUT, check=True)
+    info = json.loads((job / "infra.json").read_bytes())
+    record = json.loads((job / "receipt.json").read_bytes())
+    print(path.name, job.name, "images", record["images"], "infra", info["infra"], flush=True)
+    return job
+
+
+def archive(path, folder, message):
+    target = ROOT / folder
+    target.mkdir(mode=0o700, exist_ok=True)
+    dest = target / path.name
+    if dest.exists():
+        dest = target / (str(time.time_ns()) + "-" + path.name)
+    os.link(path, dest)
+    path.unlink()
+    log = ROOT / "投递记录.txt"
+    with log.open("a", encoding="utf-8") as f:
+        print(datetime.now().isoformat(timespec="seconds"), folder, dest.name, message, file=f)
+    print(folder, dest.name, message, flush=True)
+
+
+def run(account):
+    for path in archives(INBOX):
+        stamp = path.stat()
+        if time.time() - max(stamp.st_mtime, stamp.st_ctime) < 5:
+            continue
+        try:
+            source = digest(path)
+            marker = JOBS / (source + ".submitted")
+            if marker.exists():
+                archive(path, "待核对", "已有提交标记，不重发")
+                continue
+            job = stage(path, source, account, APP / "Contents/MacOS/ApxelPrepare")
+            if digest(path) != source:
+                raise ValueError("已投递压缩包发生变化")
+            log = job / ("session-" + str(time.time_ns()) + ".log")
+            subprocess.run(["/usr/bin/open", "-n", "-g", "-W", "--stdout", str(log),
+                            "--stderr", str(log.with_suffix(".err")), str(APP),
+                            "--args", "--schedule", str(job), account], check=True)
+            record = json.loads((job / "receipt.json").read_bytes())
+            state = record["state"]
+            if state in ("waiting_slot", "waiting_unlock") and not marker.exists():
+                return
+            if digest(path) != source:
+                raise ValueError("运行期间压缩包发生变化")
+            if marker.exists() and marker.read_text() == job.name and state in ("listed", "scheduled", "accepted"):
+                group = record.get("requestedGroup", "未关联群聊")
+                archive(path, "已排期", f'{record["scheduledFor"]} {group} {state}')
+                continue
+            last = log.read_text().splitlines()[-1:] if log.exists() else []
+            archive(path, "待核对", " ".join(last) or "请核对回执")
+            return
+        except (ValueError, OSError, KeyError, subprocess.CalledProcessError) as error:
+            if path.exists():
+                archive(path, "待核对", str(error) if isinstance(error, ValueError) else "准备失败，请查看发布日志")
+            print("QUEUE STOP", error, flush=True)
+            return
+
+
+def install(account):
+    agent = Path.home() / "Library/LaunchAgents" / (LABEL + ".plist")
+    agent.parent.mkdir(exist_ok=True)
+    script = APP / "Contents/Resources/inbox.py"
+    if not script.is_file() or not account.strip():
+        raise ValueError("请先安装 Apxel Publisher 并指定账号")
+    subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", str(APP)], check=True)
+    config = dict(Label=LABEL, RunAtLoad=True, StartInterval=60, WatchPaths=[str(INBOX)],
+                  ProgramArguments=["/usr/bin/python3", "-I", "-u", str(script), "--run", account],
+                  StandardOutPath=str(JOBS.parent / "queue.log"), StandardErrorPath=str(JOBS.parent / "queue.err"))
+    domain = "gui/" + str(os.getuid())
+    if agent.exists():
+        if plistlib.loads(agent.read_bytes()) != config:
+            raise ValueError("已有其他队列配置")
+        if subprocess.run(["/bin/launchctl", "print", domain + "/" + LABEL], stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL).returncode == 0:
+            return
+    else:
+        with agent.open("xb") as f:
+            plistlib.dump(config, f)
+    subprocess.run(["/bin/launchctl", "bootstrap", domain, str(agent)], check=True)
+
+
+def main(argv):
+    os.umask(0o077)
+    if argv == ["--discover"]:
+        discover()
+        return
+    INBOX.mkdir(mode=0o700, exist_ok=True, parents=True)
+    JOBS.mkdir(mode=0o700, exist_ok=True, parents=True)
+    if argv[:1] == ["--install"] and len(argv) == 2:
+        install(argv[1])
+        return
+    with (JOBS / "queue.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if argv[:1] == ["--add"] and len(argv) > 1:
+            for filename in argv[1:]:
+                add(Path(filename).absolute())
+        elif len(argv) == 2 and argv[0] == "--prepare":
+            for path in archives(INBOX):
+                stage(path, digest(path), argv[1], HERE.parent / "build/publisher/ApxelPrepare")
+        elif len(argv) == 2 and argv[0] == "--run":
+            run(argv[1])
+        else:
+            sys.exit("Usage: inbox.py --discover | --add ZIP ... | --install ACCOUNT | --prepare ACCOUNT | --run ACCOUNT")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

@@ -28,21 +28,17 @@ struct CalendarPlan {
         self.observedSlots = observedSlots
     }
 
-    func next(ordinal: Int = 0, now: Date = Date()) throws -> String? {
-        guard ordinal >= 0 else { throw DeskError("排期序号无效。") }
-        return try availability(now).slots.dropFirst(ordinal).first
+    func next(now: Date = Date()) throws -> String? {
+        try availability(now).first
     }
 
-    func requireAvailable(_ slot: String?, now: Date = Date()) throws {
-        let available = try availability(now)
-        if let slot {
-            guard available.slots.contains(slot) else { throw DeskError("定时发布时段已失效或已被占用。") }
-        } else if available.todayFull {
-            throw DeskError("今日发布已达上限。")
+    func requireAvailable(_ slot: String, now: Date = Date()) throws {
+        guard try availability(now).contains(slot) else {
+            throw DeskError("定时发布时段已失效或已被占用。")
         }
     }
 
-    private func availability(_ now: Date) throws -> (todayFull: Bool, slots: [String]) {
+    func availability(_ now: Date) throws -> [String] {
         let used = try attempts()
         let calendar = Self.calendar
         let today = calendar.startOfDay(for: now)
@@ -50,22 +46,21 @@ struct CalendarPlan {
             let day = String(Self.minute.string(from: date).prefix(10))
             return Self.hours.count - max(used[day]?.count ?? 0, observed[day] ?? 0)
         }
-        let earliest = now.addingTimeInterval(2 * 3600)
         let latest = calendar.date(byAdding: .day, value: 7, to: now)!
         var slots = [String]()
-        for offset in 0...7 {
+        for offset in 1...7 {
             let date = calendar.date(byAdding: .day, value: offset, to: today)!
             var free = remaining(date)
             for hour in Self.hours where free > 0 {
                 let candidate = calendar.date(bySettingHour: hour, minute: 0, second: 0, of: date)!
-                guard candidate >= earliest, candidate <= latest else { continue }
+                guard candidate <= latest else { continue }
                 let text = Self.minute.string(from: candidate)
                 guard used[String(text.prefix(10))]?.contains(text) != true else { continue }
                 slots.append(text)
                 free -= 1
             }
         }
-        return (remaining(today) <= 0, slots)
+        return slots
     }
 
     private struct Receipt: Decodable {

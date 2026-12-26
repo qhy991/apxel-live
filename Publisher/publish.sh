@@ -12,6 +12,7 @@ prepared=$(Publisher/stage.sh "$1" "$2")
 printf '%s\n' "$prepared"
 job=$(printf '%s\n' "$prepared" | sed -n 's/^APXEL_JOB=//p')
 test -s "$job/draft.sha256"
-/usr/bin/open -n -g -W --stdout "$job/session.log" --stderr "$job/session.err" "$app" --args --publish "$job" "$2"
+"$app/Contents/MacOS/ApxelPrepare" "$job" "$2" --classify
+/usr/bin/open -n -g -W --stdout "$job/session.log" --stderr "$job/session.err" "$app" --args --schedule "$job" "$2"
 cat "$job/session.log"
-grep -qx 'APXEL FINISHED' "$job/session.log"
+grep -Eq '^STATE (scheduled|listed) ' "$job/session.log"
