@@ -13,6 +13,13 @@ private enum Shortcut: UInt32, CaseIterable {
 final class FloatingDesk: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+
+    func boundedOrigin(_ point: NSPoint, height: CGFloat, on screen: NSScreen) -> NSPoint {
+        let visible = screen.visibleFrame
+        return NSPoint(x:max(visible.minX,min(point.x,visible.maxX-frame.width)),
+                       y:min(visible.maxY-height,max(point.y,visible.minY)))
+    }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
            let key = event.charactersIgnoringModifiers?.lowercased(),
@@ -25,7 +32,7 @@ final class FloatingDesk: NSPanel {
 }
 
 @MainActor
-final class DeskApp: NSObject, NSApplicationDelegate {
+final class DeskApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let state = Desk()
     let panel = FloatingDesk(contentRect:NSRect(x:0,y:0,width:480,height:320),
         styleMask:[.borderless,.nonactivatingPanel], backing:.buffered, defer:false)
@@ -38,6 +45,9 @@ final class DeskApp: NSObject, NSApplicationDelegate {
     private var monitors = [Any]()
     private var lastEscape = -2.0
     private var sizing = false
+    private let positionKey = "panelTopLeft"
+    var positions = UserDefaults.standard
+    private var layoutOrigin: NSPoint?
     private var lastMotion: NSPoint?
     private var mode: String { CommandLine.arguments.dropFirst().first ?? "" }
 
@@ -58,16 +68,17 @@ final class DeskApp: NSObject, NSApplicationDelegate {
         updates = state.objectWillChange.sink { [weak self] in
             DispatchQueue.main.async { self?.scheduleLayout() }
         }
-        size(center:true)
+        size()
         if mode.hasPrefix("--check-computer") {
             Task { await checkComputer() }
             return
         }
-        if ["--check", "--check-ocr", "--check-image", "--check-minicpm", "--check-minicpm-ax", "--check-voice", "--check-voice-ax", "--check-live"].contains(mode) {
+        if ["--check", "--check-panel", "--check-ocr", "--check-image", "--check-minicpm", "--check-minicpm-ax", "--check-voice", "--check-voice-ax", "--check-live"].contains(mode) {
             if mode == "--check-live" { registerShortcuts() }
             Task { await check() }
             return
         }
+        panel.delegate = self
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         status = item
         item.button?.image = NSImage(systemSymbolName:"waveform.badge.mic", accessibilityDescription:Desk.panelTitle)
@@ -85,7 +96,6 @@ final class DeskApp: NSObject, NSApplicationDelegate {
         if let monitor = NSEvent.addGlobalMonitorForEvents(matching: inputs, handler: { [weak self] e in
             _ = self?.takeover(e)
         }) { monitors.append(monitor) }
-        show()
     }
 
     private func registerShortcuts() {
@@ -144,20 +154,37 @@ final class DeskApp: NSObject, NSApplicationDelegate {
         sizing = true
         DispatchQueue.main.async { [weak self] in
             self?.sizing = false
-            self?.size(center:false)
+            self?.size()
         }
     }
 
-    func size(center: Bool) {
-        let visible = (panel.screen ?? NSScreen.main)?.visibleFrame ?? NSRect(x:0,y:0,width:1200,height:800)
+    func windowDidMove(_ notification: Notification) {
+        guard panel.isVisible, panel.frame.origin != layoutOrigin else { return }
+        layoutOrigin = panel.frame.origin
+        let point = NSPoint(x:panel.frame.minX, y:panel.frame.maxY)
+        positions.set(NSStringFromPoint(point), forKey:positionKey)
+    }
+
+    func applicationDidChangeScreenParameters(_ notification: Notification) { scheduleLayout() }
+
+    func size() {
         host.invalidateIntrinsicContentSize()
         let height = ceil(host.intrinsicContentSize.height)
         guard height > 1 else { return }
-        let x = center ? visible.midX - 240 : panel.frame.minX
-        let top = center ? visible.maxY - 16 : min(panel.frame.maxY,visible.maxY)
-        let frame = NSRect(x:max(visible.minX,min(x,visible.maxX-480)),y:max(visible.minY,top-height),width:480,height:height)
+        let anchor = positions.string(forKey:positionKey).map(NSPointFromString)
+        let savedScreen = anchor.flatMap { point in NSScreen.screens.first { $0.frame.contains(point) } }
+        guard let screen = savedScreen ?? NSScreen.main else { return }
+        let origin: NSPoint
+        if let anchor, savedScreen != nil {
+            origin = NSPoint(x:anchor.x,y:anchor.y-height)
+        } else {
+            origin = NSPoint(x:screen.visibleFrame.maxX-panel.frame.width-16,y:screen.visibleFrame.minY+16)
+        }
+        let frame = NSRect(origin:panel.boundedOrigin(origin,height:height,on:screen),
+                           size:NSSize(width:panel.frame.width,height:height))
+        layoutOrigin = frame.origin
         if frame != panel.frame {
-            panel.setFrame(frame,display:true)
+            panel.setFrame(frame,display:panel.isVisible)
             panel.invalidateShadow()
         }
     }
@@ -166,18 +193,25 @@ final class DeskApp: NSObject, NSApplicationDelegate {
     @objc func toggle() {
         if NSApp.currentEvent?.type == .rightMouseUp {
             let menu = NSMenu()
-            for (title,action) in [("显示 " + Desk.panelTitle,#selector(show)),("退出",#selector(terminateDesk))] {
+            for (title,action) in [("显示 " + Desk.panelTitle,#selector(show)),
+                                   ("移到右下角",#selector(resetPosition)),("退出",#selector(terminateDesk))] {
                 let item = menu.addItem(withTitle:title,action:action,keyEquivalent:"")
                 item.target = self
             }
             if let b = status?.button { menu.popUp(positioning:nil,at:NSPoint(x:0,y:b.bounds.height),in:b) }
-        } else if panel.isVisible && state.expanded { state.hide() } else { show() }
+        } else if panel.isVisible { state.hide() } else { show() }
+    }
+    @objc func resetPosition() {
+        positions.removeObject(forKey:positionKey)
+        size()
+        if !panel.isVisible { show() }
     }
     @objc func terminateDesk() { state.quit() }
     @objc func show() {
         state.retarget()
         state.expanded = true
         state.focusTick += 1
+        size()
         panel.makeKeyAndOrderFront(nil)
         scheduleLayout()
     }

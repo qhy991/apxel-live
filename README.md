@@ -1,10 +1,12 @@
 # Apxel Live
 
-打开 `~/Applications/Apxel Live.app`，用 **⌃⌥J** 显示或隐藏浮窗。按住 **⌃⌥空格** 说「打开 Google」，松手后等待本机 MiniCPM-o 4.5 给出建议。核对网址，再点**确认执行**。说「打开谷歌浏览器」只打开 Chrome。说「用 Chrome 打开 Google」会请求访问固定的 Google 首页。模型不能指定任意网址。前台出现 Chrome 不能证明网页已加载。
+打开 `~/Applications/Apxel Live.app` 后，应用驻留菜单栏。按 **⌃⌥J** 或点击菜单栏的波形图标显示或隐藏浮窗。首次显示在右下角。拖动左侧六个点、图标或标题即可移动，重启后保留位置。收起后点击波形、状态或箭头展开，点 **×** 隐藏。右键菜单栏图标可选「移到右下角」。
+
+按住 **⌃⌥空格** 说「打开 Google」，松手后等待本机 MiniCPM-o 4.5 给出建议。核对网址，再点**确认执行**。说「打开谷歌浏览器」只打开 Chrome。说「用 Chrome 打开 Google」会请求访问固定的 Google 首页。模型不能指定任意网址。前台出现 Chrome 不能证明网页已加载。
 
 旧版 Apxel Voice Local 使用 ⌃⌥L，签名和授权独立。Apxel Live 首次录音需要允许麦克风，系统弹框出现时可先松手，授权后重新按住。仅当实际开始录音时，按住说话模式才预加载权重。推理只在本机运行。缺少推理组件或权重时会报错。
 
-## 电脑任务（0.6.1）
+## 电脑任务
 
 先将目标窗口放到前台，按 **⌃⌥J**，点亮 **电脑任务**。输入目标或按住 **⌃⌥空格** 说话。核对目标应用和任务后，点 **确认执行**。首次操作需要在「系统设置 → 隐私与安全性」中给 `~/Applications/Apxel Live.app` 开启辅助功能和屏幕与系统音频录制。其他 Apxel 版本的授权相互独立。
 
@@ -98,6 +100,8 @@ bash build.sh
 
 ## 离线自检
 
+`--check-panel` 用独立的偏好设置检查展开和收起时的拖动区域、位置恢复、边缘限制、隐藏和复位。它会在当前目录导出两张面板截图。实测拖动时，可分别拖动展开窗的标题和收起窗的六点手柄，再重启应用并按 **⌃⌥J**，检查位置是否保留。
+
 下列命令在独立禁网沙盒下运行。先退出正在运行的 Apxel Live 以便测试进程注册快捷键。`--check-live` 用合成语音模拟松键后的录音交付，验证取消、推理中改令、取回文字及 Chrome 与 Google 两种提案。测试会注册快捷键，但不模拟物理按键，不打开浏览器。语音自检用合成录音和固定听写提示，自动确认打开计算器，在附有冲突编号的图片上选中日历后取消，验证拒绝指令及七步算式预览。测试不录制真人声音，不按数字键。请逐项检查结果末尾的 PASS。
 
 ```sh
@@ -105,6 +109,7 @@ bash Support/voice_samples.sh build/offline/samples
 cd build/offline
 bin="$HOME/Applications/Apxel Live.app/Contents/MacOS/ApxelDesk"
 policy='(version 1)(allow default)(deny network*)'
+/usr/bin/sandbox-exec -p "$policy" "$bin" --check-panel
 /usr/bin/sandbox-exec -p "$policy" "$bin" --check-live "$PWD/samples"
 /usr/bin/sandbox-exec -p "$policy" "$bin" --check-voice "$PWD/samples"
 /usr/bin/sandbox-exec -p "$policy" "$bin" --check-image "$HOME/Research/minicpm-o/catalog.png"

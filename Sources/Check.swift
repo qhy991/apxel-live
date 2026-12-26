@@ -3,7 +3,7 @@ import AppKit
 extension DeskApp {
     func save(_ name: String) async throws {
         try await Task.sleep(for:.milliseconds(180))
-        size(center:false)
+        size()
         host.layoutSubtreeIfNeeded()
         panel.displayIfNeeded()
         guard let bitmap = host.bitmapImageRepForCachingDisplay(in:host.bounds) else { throw DeskError("无法导出面板。") }
@@ -225,10 +225,56 @@ extension DeskApp {
         }
     }
 
+    private func checkPanel() async throws {
+        let suite = "com.apxel.panel-check." + UUID().uuidString
+        guard let defaults = UserDefaults(suiteName:suite), let visible = NSScreen.main?.visibleFrame,
+              !panel.isVisible else { throw DeskError("无法检查浮窗初始位置") }
+        positions = defaults
+        defer { defaults.removePersistentDomain(forName:suite) }
+        panel.delegate = self
+        panel.alphaValue = 0
+        state.target = "练习窗口"
+        size()
+        panel.orderFrontRegardless()
+        try await save("panel-expanded")
+        func hitsHandle(_ x: CGFloat, _ y: CGFloat) -> Bool {
+            host.hitTest(host.convert(NSPoint(x:x,y:y), to:host.superview)) is PanelDragArea.DragView
+        }
+        guard panel.frame.maxX == visible.maxX - 16, panel.frame.minY == visible.minY + 16,
+              hitsHandle(85,35) else {
+            throw DeskError("展开窗口未停靠在右下角或标题无法接收拖动")
+        }
+        state.toggleSize()
+        try await save("panel-compact")
+        guard hitsHandle(85,28), !hitsHandle(430,28) else {
+            throw DeskError("收起后拖动区域与按钮冲突")
+        }
+        let position = NSPoint(x:visible.minX + 40, y:visible.minY + 24)
+        panel.setFrameOrigin(position)
+        try await Task.sleep(for:.milliseconds(100))
+        state.toggleSize()
+        try await Task.sleep(for:.milliseconds(180))
+        guard visible.contains(panel.frame), panel.frame.minX == position.x else { throw DeskError("展开后超出屏幕") }
+        state.toggleSize()
+        try await Task.sleep(for:.milliseconds(180))
+        guard panel.frame.origin == position else { throw DeskError("收起后位置漂移") }
+        toggle()
+        try await Task.sleep(for:.milliseconds(300))
+        guard !panel.isVisible else { throw DeskError("收起后仍无法隐藏") }
+        resetPosition()
+        guard panel.isVisible, panel.frame.maxX == visible.maxX - 16 else { throw DeskError("未能复位") }
+        guard let screen = panel.screen else { throw DeskError("无法确定浮窗所在屏幕") }
+        let edge = panel.boundedOrigin(NSPoint(x:visible.maxX,y:visible.maxY),height:panel.frame.height,on:screen)
+        guard visible.contains(NSRect(origin:edge,size:panel.frame.size)) else { throw DeskError("边缘拖动超出屏幕") }
+        print("panel: both drag targets, resize, restore, hide, reset, edge bounds")
+    }
+
     func check() async {
         do {
             print("AX permission",state.access)
-            if CommandLine.arguments[1] == "--check-live" {
+            if CommandLine.arguments[1] == "--check-panel" {
+                try await checkPanel()
+            } else if CommandLine.arguments[1] == "--check-live" {
                 guard CommandLine.arguments.count == 3 else { throw DeskError("缺少语音样本目录。") }
                 try await checkLive(URL(fileURLWithPath:CommandLine.arguments[2]))
             } else if ["--check-voice", "--check-voice-ax"].contains(CommandLine.arguments[1]) {

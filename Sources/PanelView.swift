@@ -99,6 +99,7 @@ struct PanelView: View {
                         .font(.system(size: 11.5))
                         .foregroundStyle(Ink.muted)
                         .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                         .truncationMode(.middle)
                 }
             }
@@ -128,6 +129,7 @@ struct PanelView: View {
             .help("展开 " + Desk.panelTitle)
             if desk.phase == .listening { microphone }
             if working || desk.phase == .review || desk.phase == .question || desk.watching { stop }
+            icon("xmark", "隐藏面板", action: desk.hide)
         }
         .padding(.leading, 16)
         .padding(.trailing, 13)
@@ -526,8 +528,10 @@ struct PanelView: View {
     }
 }
 
-private struct PanelDragArea: NSViewRepresentable {
+struct PanelDragArea: NSViewRepresentable {
     final class DragView: NSView {
+        private var grabPoint = NSPoint.zero
+        override var mouseDownCanMoveWindow: Bool { false }
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
         override func resetCursorRects() {
@@ -535,7 +539,15 @@ private struct PanelDragArea: NSViewRepresentable {
         }
 
         override func mouseDown(with event: NSEvent) {
-            window?.performDrag(with: event)
+            grabPoint = event.locationInWindow
+        }
+
+        override func mouseDragged(with event: NSEvent) {
+            guard let window = window as? FloatingDesk else { return }
+            let cursor = window.convertPoint(toScreen:event.locationInWindow)
+            guard let screen = NSScreen.screens.first(where:{ $0.frame.contains(cursor) }) else { return }
+            let origin = NSPoint(x:cursor.x - grabPoint.x, y:cursor.y - grabPoint.y)
+            window.setFrameOrigin(window.boundedOrigin(origin,height:window.frame.height,on:screen))
         }
     }
 
