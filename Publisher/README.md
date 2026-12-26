@@ -1,6 +1,6 @@
-# Apxel Publisher
+# Apxel Live 小红书发布
 
-把一篇笔记的 ZIP 放进 `~/Apxel/待发布`，即授权 Apxel 用已配置的账号公开定时发布这篇笔记。双击「Apxel Publisher」可打开投递箱。常驻服务不会监控「下载」文件夹。
+右键 Apxel Live 菜单栏图标或点击浮窗中的「…」，打开「小红书发布」。选择「投递 ZIP 自动排期…」，选定一份 ZIP 并确认，即授权 Apxel 用已配置的账号公开定时发布这篇笔记。手动把 ZIP 放进 `~/Apxel/待发布` 也会授权提交。常驻服务不会监控「下载」文件夹。
 
 ## 投递和排期
 
@@ -37,7 +37,7 @@
 先为指定的原发布任务拟题。该命令仅在本机读取「已排期」中的原 ZIP 和发布回执，把改题建议写入该任务的 `title-revision.json`。
 
 ```sh
-app="$HOME/Applications/Apxel Publisher.app"
+app="$HOME/Applications/Apxel Live.app"
 jobs="$HOME/Library/Application Support/Apxel Publisher/Jobs"
 /usr/bin/python3 -I "$app/Contents/Resources/inbox.py" --propose-title "$job"
 ```
@@ -50,17 +50,17 @@ jobs="$HOME/Library/Application Support/Apxel Publisher/Jobs"
 
 ## 构建与安装
 
-构建需要 Swift、系统 Python 3 和已安装的 Apxel Voice Local。推理进程在禁网沙盒里运行，浏览器通过 macOS 辅助功能与小红书创作服务平台交互。以下命令从仓库根目录运行。
+使用 [Live 的构建环境](../README.md#权重和构建)。推理进程在禁网沙盒里运行，浏览器通过 macOS 辅助功能与小红书创作服务平台交互。以下命令从仓库根目录运行。
 
 ```sh
-Publisher/build.sh
+bash build.sh
 /usr/bin/python3 -I Publisher/check_prepare.py
 ```
 
-构建产物为 `build/publisher/Apxel Publisher.app`。将应用安装在 `~/Applications/`。更新临时签名后，macOS 可能要求重新开启这个应用的辅助功能权限。以下命令会启用登录后自动处理，并开始提交投递箱中已有的 ZIP。
+将 `build/Apxel Live.app` 安装在 `~/Applications/`。更新临时签名后，macOS 可能要求重新开启这个应用的辅助功能权限。以下命令会启用登录后自动处理，并开始提交投递箱中已有的 ZIP。已有队列继续使用原服务标签和任务目录，以便沿用历史回执与每日配额。
 
 ```sh
-/usr/bin/python3 -I "$HOME/Applications/Apxel Publisher.app/Contents/Resources/inbox.py" --install '创作平台上的完整账号名'
+/usr/bin/python3 -I "$HOME/Applications/Apxel Live.app/Contents/Resources/inbox.py" --install '创作平台上的完整账号名'
 ```
 
 暂停服务前请先等当前任务完成。暂停后，重新执行上面的安装命令恢复。若要长期停用，还需将对应的 plist 移出 LaunchAgents 文件夹。

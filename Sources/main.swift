@@ -194,13 +194,25 @@ final class DeskApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if NSApp.currentEvent?.type == .rightMouseUp {
             let menu = NSMenu()
             for (title,action) in [("显示 " + Desk.panelTitle,#selector(show)),
-                                   ("移到右下角",#selector(resetPosition)),("退出",#selector(terminateDesk))] {
+                                   ("移到右下角",#selector(resetPosition))] {
                 let item = menu.addItem(withTitle:title,action:action,keyEquivalent:"")
                 item.target = self
             }
+            let publishing = NSMenu(title:"小红书发布")
+            for (title,action) in [("投递 ZIP 自动排期…",#selector(addArchive)),
+                                   ("打开待发布文件夹",#selector(showInbox)),
+                                   ("查看投递记录",#selector(showRecords))] {
+                publishing.addItem(withTitle:title,action:action,keyEquivalent:"").target = self
+            }
+            menu.addItem(withTitle:publishing.title,action:nil,keyEquivalent:"").submenu = publishing
+            menu.addItem(.separator())
+            menu.addItem(withTitle:"退出",action:#selector(terminateDesk),keyEquivalent:"").target = self
             if let b = status?.button { menu.popUp(positioning:nil,at:NSPoint(x:0,y:b.bounds.height),in:b) }
         } else if panel.isVisible { state.hide() } else { show() }
     }
+    @objc private func addArchive() { PublishingMenu.addArchive() }
+    @objc private func showInbox() { PublishingMenu.showInbox() }
+    @objc private func showRecords() { PublishingMenu.showRecords() }
     @objc func resetPosition() {
         positions.removeObject(forKey:positionKey)
         size()
@@ -217,7 +229,7 @@ final class DeskApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag:Bool) -> Bool { show(); return true }
     private func takeover(_ e:NSEvent) -> Bool {
-        guard panel.isVisible || state.watching else { return false }
+        guard NSApp.modalWindow == nil, panel.isVisible || state.watching else { return false }
         if e.cgEvent?.getIntegerValueField(.eventSourceUserData) == 0x4150584C {
             lastMotion = nil
             return false
@@ -248,6 +260,16 @@ final class DeskApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
 }
 signal(SIGPIPE, SIG_IGN)
 MainActor.assumeIsolated {
+    let args = Array(CommandLine.arguments.dropFirst())
+    switch args.first {
+    case "--prepare-publish":
+        ApxelPrepare.run(Array(args.dropFirst()))
+        return
+    case "--schedule", "--revise-title", "--authorize":
+        ApxelPublisher.run(args)
+        return
+    default: break
+    }
     let application = NSApplication.shared
     let owner = DeskApp()
     application.setActivationPolicy(.accessory)

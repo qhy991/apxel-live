@@ -45,20 +45,23 @@ def digest(path):
 
 
 def add(path):
+    if path.name.startswith("."):
+        raise ValueError("请先把隐藏的 ZIP 文件改成普通文件名")
     source = digest(path)
     if (JOBS / (source + ".submitted")).exists():
         raise ValueError("本素材已有提交记录")
     dest = INBOX / path.name
-    if path != dest:
-        size = path.stat().st_size
-        if any(item.stat().st_size == size and digest(item) == source for item in archives(INBOX)):
-            raise ValueError("本素材已在待发布队列中")
-        with tempfile.TemporaryDirectory(dir=INBOX) as temp:
-            copy = Path(temp) / path.name
-            shutil.copyfile(path, copy)
-            if digest(copy) != source:
-                raise ValueError("复制期间压缩包发生变化")
-            os.link(copy, dest)
+    if dest.exists():
+        raise ValueError("待发布队列中已有同名文件")
+    size = path.stat().st_size
+    if any(item.stat().st_size == size and digest(item) == source for item in archives(INBOX)):
+        raise ValueError("本素材已在待发布队列中")
+    with tempfile.TemporaryDirectory(dir=INBOX) as temp:
+        copy = Path(temp) / path.name
+        shutil.copyfile(path, copy)
+        if digest(copy) != source:
+            raise ValueError("复制期间压缩包发生变化")
+        os.link(copy, dest)
     print("已投递", dest.name, flush=True)
 
 
@@ -210,7 +213,10 @@ def main(argv):
             sys.exit("队列正在处理任务，请稍后再试。")
         if argv[:1] == ["--add"] and len(argv) > 1:
             for filename in argv[1:]:
-                add(Path(filename).absolute())
+                try:
+                    add(Path(filename).absolute())
+                except (ValueError, OSError) as error:
+                    sys.exit(str(error))
         elif len(argv) == 2 and argv[0] == "--retry":
             retry(argv[1])
         elif len(argv) == 2 and argv[0] == "--propose-title":

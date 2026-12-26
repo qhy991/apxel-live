@@ -9,11 +9,11 @@ app="$PWD/build/Apxel Live.app"
 base="$app/Contents"
 mkdir -p "$base"/{MacOS,Resources,Frameworks}
 cargo build --bin DeskBrain --manifest-path Brain/Cargo.toml --locked --offline --release -j 4
-swiftc -swift-version 5 -target arm64-apple-macosx14.0 -O -warnings-as-errors Sources/*.swift -o "$base/MacOS/ApxelDesk"
+swiftc -swift-version 5 -target arm64-apple-macosx14.0 -O -warnings-as-errors Sources/*.swift Publisher/*.swift -o "$base/MacOS/ApxelDesk"
 cp Brain/target/release/DeskBrain "$base/MacOS/"
 cp Support/Info.plist "$base/"
 /usr/bin/python3 Support/build_voice.py "$base"
-cp Support/voice.py "$base/Resources/"
+cp Support/voice.py Publisher/inbox.py Publisher/prepare.py "$base/Resources/"
 cp "$HOME/Research/minicpm-o/build/bin/default.metallib" "$base/Resources/"
 ln -sfn ../Resources/default.metallib "$base/MacOS/default.metallib"
 bash Support/make_guide.sh "$base/Resources/guide.wav"

@@ -14,8 +14,7 @@ import wave
 
 
 PUBLISHER = sys.argv[1:] == ["--publisher"]
-ASSETS = (Path.home() / "Applications/Apxel Voice Local.app/Contents/Resources"
-          if PUBLISHER else Path(__file__).resolve().parent)
+ASSETS = Path(__file__).resolve().parent
 ENGINE = ASSETS.parent / "MacOS/desk-voice-engine"
 WEIGHTS = Path.home() / "Models/MiniCPM-o-4_5-gguf"
 MODEL = "MiniCPM-o-4_5-Q4_K_M.gguf"
