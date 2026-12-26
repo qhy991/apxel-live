@@ -13,8 +13,8 @@ extension DeskApp {
                 print("accessibility=\(AXIsProcessTrusted()) screen=\(CGPreflightScreenCaptureAccess())")
             case "--check-computer":
                 try await checkTaskInput()
-            case "--check-computer-lab":
-                try await checkLab(pad:args.contains("--pad"))
+            case "--check-computer-lab", "--check-computer-events":
+                try await checkLab(pad:args.contains("--pad"),events:args[1].hasSuffix("events"))
             default: throw DeskError("未知的测试模式")
             }
             print("PASS")
@@ -61,7 +61,7 @@ extension DeskApp {
         print("protocol, typed goal, transcript, pause, resume, clear, original preview OK")
     }
 
-    private func checkLab(pad: Bool) async throws {
+    private func checkLab(pad: Bool, events: Bool) async throws {
         guard let lab = NSWorkspace.shared.frontmostApplication,
               lab.bundleIdentifier == "com.apxel.Live.Lab", lab.executableURL?.lastPathComponent == "ApxelLab" else {
             throw DeskError("请切到 ApxelLab 练习窗口")
@@ -70,6 +70,18 @@ extension DeskApp {
         let surface = Desktop()
         let initial = try await surface.agentView(pid:pid)
         guard initial.windowTitle == "Apxel 练习" else { throw DeskError("请重新启动练习窗口") }
+        if events {
+            if pad { try await checkEvents(surface,initial) }
+            else {
+                let input = ComputerAction.type("Apxel 本地输入")
+                guard try surface.agentNeedsReview(input,in:initial),
+                      try await surface.agentPerform(input,in:initial,confirmed:true) != nil else {
+                    throw DeskError("输入结果未核实")
+                }
+                print("AX field value verified")
+            }
+            return
+        }
         let result = pad ? "已点中红圆" : "已选蓝色"
         let task = pad ? "点击红色圆形的中心" : "点击「显示选项」，再点击「选择蓝色」"
         state.frontChanged(lab)
@@ -103,5 +115,23 @@ extension DeskApp {
             }
         }
         throw DeskError("练习超时")
+    }
+
+    private func checkEvents(_ surface: Desktop, _ start: ComputerView) async throws {
+        let red = ComputerTarget.point(784,704)
+        let steps: [(ComputerAction,String)] = [(.key("pagedown"),"向下翻页"),(.scroll(red,80),"已滚动"),
+            (.doubleClick(red),"已双击红圆"),(.drag(red,.point(396,450)),"已拖至蓝块")]
+        var view = start
+        for (action,title) in steps {
+            _ = try await surface.agentPerform(action,in:view,confirmed:true)
+            try await Task.sleep(for:.milliseconds(350))
+            view = try await surface.agentView(pid:start.pid)
+            guard view.windowTitle == title else { throw DeskError("未观察到" + title) }
+            print(title)
+        }
+        do {
+            _ = try await surface.agentPerform(.click(red),in:start,confirmed:true)
+            throw DeskError("旧截图未失效")
+        } catch is ComputerStale { print("rejected stale click") }
     }
 }

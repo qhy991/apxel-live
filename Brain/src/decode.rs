@@ -1,4 +1,3 @@
-//! MiniCPM-o 4.5's Qwen3 transformer on Metal.
 use crate::weights::{Linear, Weights};
 use apxinf_core::{Error, Result};
 use apxinf_mlx::{greedy_token_arrays, Array, Compiled, MlxDType, Stream};

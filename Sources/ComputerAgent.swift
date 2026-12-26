@@ -170,10 +170,13 @@ final class ComputerAgent {
                 view = try await desktop.agentView(pid:run.pid)
             }
             try check(run)
-            if let expected = run.expected, try await verified(expected,in:view) {
+            if let expected = run.expected {
+                let found = try await verified(expected,in:view)
                 try check(run)
-                finish("已核对窗口",expected)
-                return
+                if found {
+                    finish("已核对窗口",expected)
+                    return
+                }
             }
             if let direct = ComputerAction.direct(run.goal) {
                 guard run.uncertain == nil else { throw DeskError("按键已发出，窗口变化未确认。请核对结果。") }
@@ -213,11 +216,14 @@ final class ComputerAgent {
             case .done(let evidence):
                 let after = try await desktop.agentView(pid:run.pid)
                 try check(run)
-                if run.expected == nil, try await verified(evidence,in:after) {
-                    try check(run)
-                    finish("已核对窗口",evidence)
+                let required = run.expected ?? evidence
+                let found = try await verified(required,in:after)
+                try check(run)
+                if found {
+                    finish("已核对窗口",required)
                     return
                 }
+                observed = after
                 try retry(run,"窗口未找到完成依据，请观察后给出可见的结果原文或询问用户。")
             case .open(let target):
                 guard NSWorkspace.shared.frontmostApplication?.bundleIdentifier != target.bundleID else {
@@ -226,7 +232,12 @@ final class ComputerAgent {
                 }
                 try await open(target,run)
             default:
-                guard run.uncertain != description else { throw DeskError("上次操作结果未确认，已阻止重复执行。") }
+                if let previous = run.uncertain {
+                    if case .type = action, previous.hasPrefix("输入「") {
+                        throw DeskError("之前的文字尚未核实。请核对内容，再发出新的任务。")
+                    }
+                    guard previous != description else { throw DeskError("上次操作结果未确认，已阻止重复执行。") }
+                }
                 if try desktop.agentNeedsReview(action,in:view) {
                     let preview = ComputerPrompt.preview(view.jpeg,for:action)
                     review(.action(action,view),run.stepTitle + " · 确认操作",view.windowTitle + "\n" + description,preview)

@@ -1,11 +1,10 @@
 import AppKit
 import Vision
 
-/// Numbers beyond the AX list are local visual anchors on this one capture.
 struct VisualGrounding {
     let jpeg: Data
     let labels: [String]
-    private let controls: Int
+    private let axControlCount: Int
     private var points = [ComputerTarget]()
 
     init(jpeg: Data, labels: [String]) throws {
@@ -25,7 +24,7 @@ struct VisualGrounding {
             count += min(45,label.count) + 5
             return count < 580
         })
-        controls = names.count
+        axControlCount = names.count
         var rects = [(CGRect,String)]()
         func add(_ region: CGRect, _ label: String) {
             let box = region.applying(CGAffineTransform(scaleX:w,y:h))
@@ -84,8 +83,8 @@ struct VisualGrounding {
 
     func resolve(_ action: ComputerAction) -> ComputerAction {
         func point(_ target: ComputerTarget) -> ComputerTarget {
-            guard case .id(let n) = target, n > controls, n <= labels.count else { return target }
-            return points[n-controls-1]
+            guard case .id(let n) = target, n > axControlCount, n <= labels.count else { return target }
+            return points[n-axControlCount-1]
         }
         switch action {
         case .click(let t): return .click(point(t))

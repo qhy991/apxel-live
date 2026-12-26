@@ -1,4 +1,3 @@
-//! One worker owns one Metal stream and at most one reusable visual prefix.
 mod decode;
 mod weights;
 
