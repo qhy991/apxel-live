@@ -23,17 +23,26 @@ extension CreatorChrome {
     func attach(_ draft:Draft) throws {
         _ = try waitUntil(8,"未打开文件选择器。") { self.panel }
         _ = try fileSheet()
+        pause(0.6)
         try key(5,[.maskCommand,.maskShift],sheet:true)
-        let location: AXUIElement = try waitUntil(4,"未找到前往文件夹。") {
-            if let e = self.focused, e.string("AXIdentifier") == "PathTextField" { return e }
+        let location: AXUIElement = try waitUntil(6,"未找到前往文件夹。") {
+            try self.guardFocus(allowSheet:true)
+            let systemFocus = AXUIElementCreateSystemWide().element("AXFocusedUIElement")
+            for case let e? in [self.focused, systemFocus] where e.string("AXIdentifier") == "PathTextField" {
+                return e
+            }
             return self.panel?.find { $0.string("AXIdentifier") == "PathTextField" }
         }
+        logStep("FOLDER path field ready")
         let path = draft.dir.path + "/"
         try location.put("AXValue",path as CFString)
         pause(0.45)
         guard location.string("AXValue")==path else { throw DeskError("未能验证图片目录。") }
         try key(36,sheet:true)
-        pause(0.65)
+        _ = try waitUntil(5,"前往文件夹仍在等待确认。") {
+            location.string("AXIdentifier") != "PathTextField" || location.attr("AXFocused") as? Bool == false ? true : nil
+        }
+        pause(0.5)
         try key(19,.maskCommand,sheet:true)
         pause(0.6)
         let rows = try waitUntil(7,"无法验证待上传的卡片目录。") { () -> [(AXUIElement,String,Bool)]? in

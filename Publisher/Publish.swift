@@ -39,7 +39,9 @@ extension CreatorPage {
         logStep("MANAGER verified account and recent titles")
         try chrome.startImages(account:job.account,brain:brain)
         try job.verify()
+        try job.save("choosing_images")
         try chrome.attach(job.draft)
+        try job.save("uploading")
         try chrome.fill(job)
         let ready = try chrome.read(CreatorPage.composer,account:job.account,timeout:12) { (try? $0.review(job)) != nil }
         let suggestions=ready.labels.filter{ ["暂存离开","发布","定时发布","添加地点","获取封面建议"].contains($0) }

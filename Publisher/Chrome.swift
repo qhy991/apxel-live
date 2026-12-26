@@ -121,8 +121,12 @@ struct CreatorPage {
     var front: AXUIElement? { ax.element("AXFocusedWindow") ?? ax.element("AXMainWindow") }
     var focused: AXUIElement? { ax.element("AXFocusedUIElement") }
     var panel: AXUIElement? {
-        if let w = front, w.role == "AXSheet" || w.string("AXIdentifier") == "open-panel" { return w }
-        return own?.kids.first { $0.role == "AXSheet" }
+        guard let own, let front else { return nil }
+        let sheet = own.kids.first { $0.role == "AXSheet" || $0.string("AXIdentifier") == "open-panel" }
+        if CFEqual(front,own) { return sheet }
+        if let sheet, CFEqual(sheet,front) || sheet.kids.contains(where:{ CFEqual($0,front) }) { return sheet }
+        if front.string("AXIdentifier") == "open-panel", let parent = front.element("AXParent"), CFEqual(parent,own) { return front }
+        return nil
     }
 
     init() throws {
@@ -149,7 +153,10 @@ struct CreatorPage {
     func guardFocus(allowSheet:Bool = false) throws {
         guard app.isActive && !app.isTerminated && AXIsProcessTrusted() else { throw DeskError("Chrome lost focus or permission") }
         if let w = own {
-            if allowSheet && panel != nil { return }
+            if allowSheet {
+                guard panel != nil else { throw DeskError("文件面板已关闭或不属于当前发布窗口。") }
+                return
+            }
             guard let f = front, CFEqual(f,w), panel == nil else { throw DeskError("Chrome active window changed") }
         }
     }
@@ -158,7 +165,9 @@ struct CreatorPage {
         for down in [true,false] {
             guard let event = CGEvent(keyboardEventSource:nil, virtualKey:code, keyDown:down) else { throw DeskError("Key dispatch unavailable") }
             event.flags = flags
-            event.postToPid(app.processIdentifier)
+            // Open panels may be hosted by an AppKit service outside Chrome's process.
+            if sheet { event.post(tap: .cghidEventTap) }
+            else { event.postToPid(app.processIdentifier) }
         }
         pause(0.115)
     }
