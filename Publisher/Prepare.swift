@@ -1,13 +1,15 @@
 import AppKit
 
-@main struct ApxelPrepare {
-    @MainActor static func main() {
+struct ApxelPrepare {
+    @MainActor static func run(_ args: [String]) {
         do {
-            let args = CommandLine.arguments
-            let classify = args.count == 4 && args[3] == "--classify"
-            let retitle = args.count == 5 && args[3] == "--propose-title"
-            guard args.count == 3 || classify || retitle else { throw DeskError("Usage: ApxelPrepare job account [--classify | --propose-title input.json]") }
-            let folder = URL(fileURLWithPath:args[1], isDirectory:true).standardizedFileURL
+            let classify = args.count == 3 && args[2] == "--classify"
+            let retitle = args.count == 4 && args[2] == "--propose-title"
+            guard args.count == 2 || classify || retitle else {
+                throw DeskError("Usage: ApxelDesk --prepare-publish job account [--classify | --propose-title input.json]")
+            }
+            let folder = URL(fileURLWithPath:args[0], isDirectory:true).standardizedFileURL
+            let account = args[1]
             let lock = open(folder.deletingLastPathComponent().appendingPathComponent("active.lock").path,
                             O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
             guard lock >= 0 else { throw DeskError("无法锁定发布任务。") }
@@ -16,8 +18,8 @@ import AppKit
             let brain = PublisherBrain()
             defer { brain.close() }
             if retitle {
-                let job = try PublishJob.load(folder,account:args[2])
-                let source = try JSONDecoder().decode(Draft.self, from:Data(contentsOf:URL(fileURLWithPath:args[4])))
+                let job = try PublishJob.load(folder,account:account)
+                let source = try JSONDecoder().decode(Draft.self, from:Data(contentsOf:URL(fileURLWithPath:args[3])))
                 try TitleRevision.propose(for:job,source:source,brain:brain)
                 return
             }
@@ -35,7 +37,7 @@ import AppKit
                 try JSONEncoder().encode(draft).write(to:result,options:.withoutOverwriting)
             }
             let pin=try draft.validate(folder)
-            let job=PublishJob(folder:folder,draft:draft,fingerprint:pin,account:args[2])
+            let job=PublishJob(folder:folder,draft:draft,fingerprint:pin,account:account)
             try job.verify()
             guard !FileManager.default.fileExists(atPath:job.marker.path) else { throw DeskError("本份素材已尝试提交，禁止重复发布。") }
             let pinFile = folder.appendingPathComponent("draft.sha256")

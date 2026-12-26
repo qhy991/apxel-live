@@ -131,43 +131,36 @@ extension CreatorPage {
     }
 }
 
-@main struct ApxelPublisher {
-    @MainActor static func authorize() throws {
+struct ApxelPublisher {
+    @MainActor private static func authorize() throws {
         if AXIsProcessTrusted() { return }
         let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
         _ = AXIsProcessTrustedWithOptions([key:true] as CFDictionary)
         logStep("ACCESS awaiting_accessibility")
-        _ = try waitUntil(600,"需要给 Apxel Publisher 开启辅助功能。尚未提交。") { AXIsProcessTrusted() ? true:nil }
+        _ = try waitUntil(600,"需要给 Apxel Live 开启辅助功能。尚未提交。") { AXIsProcessTrusted() ? true:nil }
         logStep("ACCESS granted")
         pause(5)
     }
 
-    @MainActor static func main() {
+    @MainActor static func run(_ args: [String]) {
         _ = NSApplication.shared
         NSApp.setActivationPolicy(.accessory)
         do {
-            let args=CommandLine.arguments
-            if args.count == 1 {
-                let inbox = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Apxel/待发布")
-                try FileManager.default.createDirectory(at:inbox,withIntermediateDirectories:true)
-                NSWorkspace.shared.open(inbox)
-                return
-            }
-            if args.count == 2, args[1] == "--authorize" {
+            if args == ["--authorize"] {
                 try authorize()
                 logStep("ACCESS ready")
                 return
             }
-            guard args.count == 4 && ["--schedule", "--revise-title"].contains(args[1]), !args[3].isEmpty else { throw DeskError("请把要定时发布的 ZIP 放进主目录下的 Apxel/待发布 文件夹。") }
-            let folder=URL(fileURLWithPath:args[2],isDirectory:true).standardizedFileURL
+            guard args.count == 3, ["--schedule", "--revise-title"].contains(args[0]), !args[2].isEmpty else { throw DeskError("请把要定时发布的 ZIP 放进主目录下的 Apxel/待发布 文件夹。") }
+            let folder=URL(fileURLWithPath:args[1],isDirectory:true).standardizedFileURL
             let jobs=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Apxel Publisher/Jobs",isDirectory:true)
             guard folder.deletingLastPathComponent().path == jobs.path, folder.resolvingSymlinksInPath().path == folder.path,
                   folder.lastPathComponent.hasPrefix("job.") else { throw DeskError("非本机任务。") }
             let lock = open(jobs.appendingPathComponent("active.lock").path,O_RDWR|O_CREAT,0o600)
             guard lock>=0 && flock(lock,LOCK_EX|LOCK_NB)==0 else { throw DeskError("已有发布任务正在进行。") }
             defer { close(lock) }
-            let job = try PublishJob.load(folder,account:args[3])
-            if args[1] == "--revise-title" {
+            let job = try PublishJob.load(folder,account:args[2])
+            if args[0] == "--revise-title" {
                 let change = try TitleRevision.read(for:job)
                 try authorize()
                 try TitleEditor(job:job,chrome:CreatorChrome()).run(change)

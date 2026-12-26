@@ -100,10 +100,9 @@ final class PublisherBrain {
     }
 
     private func start() throws {
-        let bin = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL.deletingLastPathComponent()
-        let script = bin.appendingPathComponent(bin.lastPathComponent == "MacOS" ? "../Resources/voice.py" : "voice.py").standardizedFileURL
-        guard FileManager.default.isReadableFile(atPath: script.path) else {
-            throw DeskError("未找到已安装的 Apxel Voice Local 推理组件。")
+        guard let script = Bundle.main.url(forResource:"voice",withExtension:"py"),
+              FileManager.default.isReadableFile(atPath: script.path) else {
+            throw DeskError("未找到 Apxel Live 的本机推理组件。")
         }
         let p = Process(), input = Pipe(), output = Pipe()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")

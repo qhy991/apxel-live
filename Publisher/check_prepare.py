@@ -1,7 +1,8 @@
 from pathlib import Path
 import tempfile,zipfile,subprocess,base64,json,hashlib,fcntl
 pic=base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=')
-with tempfile.TemporaryDirectory(dir=Path.cwd()/"build"/"publisher") as root:
+app=Path.cwd()/"build"/"Apxel Live.app"/"Contents"
+with tempfile.TemporaryDirectory(dir=Path.cwd()/"build") as root:
     base=Path(root).resolve()
     path=base/'fixture.zip'
     with zipfile.ZipFile(path,'w') as z:
@@ -9,11 +10,11 @@ with tempfile.TemporaryDirectory(dir=Path.cwd()/"build"/"publisher") as root:
         z.writestr('card_01.png',pic)
         z.writestr('xiaohongshu_copywriting.txt','标题：本机测试笔记\n正文：合成检查。\n\n#卡片 #图片')
     def prep(j):
-        r=subprocess.run(['/usr/bin/python3','-I','Publisher/prepare.py',str(path),str(j)],capture_output=True,text=True)
+        r=subprocess.run(['/usr/bin/python3','-I',str(app/'Resources/prepare.py'),str(path),str(j)],capture_output=True,text=True)
         assert r.returncode==0,r
         return json.loads((j/'input.json').read_text())
     def draft(j,*args):
-        return subprocess.run(['build/publisher/ApxelPrepare',str(j),'Synthetic',*args],capture_output=True,text=True,timeout=15)
+        return subprocess.run([str(app/'MacOS/ApxelDesk'),'--prepare-publish',str(j),'Synthetic',*args],capture_output=True,text=True,timeout=15)
     job=base/'first'
     data=prep(job)
     assert data['sourceDigest']==hashlib.sha256(path.read_bytes()).hexdigest()
