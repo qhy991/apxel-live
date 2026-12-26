@@ -83,7 +83,7 @@ SUMS
 )
 ```
 
-本机已有构建环境。重新打包时，在项目根目录运行 `bash build.sh`，产物是 `build/Apxel Live.app`。应用依赖 macOS 的 `/usr/bin/python3` 和外部权重目录。辅助功能授权与签名绑定，重新签名可能需要再次授权。
+本机已有构建环境。重新打包时，在项目根目录运行 `bash build.sh`，产物是 `build/release.noindex/Apxel Live.app`。应用依赖 macOS 的 `/usr/bin/python3` 和外部权重目录。辅助功能授权与签名绑定，重新签名可能需要再次授权。
 
 编译需要完整 Xcode 和 Metal 工具链、CMake 的 Unix Makefiles、Rust、本地 Cargo 依赖、MLX SDK 以及可用的 Tingting 声音。Brain/apxinf 链接指向现有 apxinf-metal 源码，本次构建的工作树基于 `8ea4e61486b66e9b95f679edc6f1f1444b387a8a`。MLX_ROOT 指向对应的 MLX SDK。编码器源码取自 tc-mb/llama.cpp-omni 的 `eefebf4e399a3cc99119cb097d6f4c9e8f329365`，本机编译步骤如下。
 

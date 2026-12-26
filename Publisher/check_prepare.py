@@ -1,7 +1,7 @@
 from pathlib import Path
 import tempfile,zipfile,subprocess,base64,json,hashlib,fcntl,os
 pic=base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=')
-app=Path.cwd()/"build"/"Apxel Live.app"/"Contents"
+app=Path.cwd()/"build"/"release.noindex"/"Apxel Live.app"/"Contents"
 with tempfile.TemporaryDirectory(dir=Path.cwd()/"build") as root:
     base=Path(root).resolve()
     path=base/'fixture.zip'

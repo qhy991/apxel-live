@@ -57,7 +57,7 @@ bash build.sh
 /usr/bin/python3 -I Publisher/check_prepare.py
 ```
 
-将 `build/Apxel Live.app` 安装在 `~/Applications/`。更新临时签名后，macOS 可能要求重新开启这个应用的辅助功能权限。以下命令会启用登录后自动处理，并开始提交投递箱中已有的 ZIP。已有队列继续使用原服务标签和任务目录，以便沿用历史回执与每日配额。
+将 `build/release.noindex/Apxel Live.app` 安装在 `~/Applications/`。更新临时签名后，macOS 可能要求重新开启这个应用的辅助功能权限。以下命令会启用登录后自动处理，并开始提交投递箱中已有的 ZIP。已有队列继续使用原服务标签和任务目录，以便沿用历史回执与每日配额。
 
 ```sh
 /usr/bin/python3 -I "$HOME/Applications/Apxel Live.app/Contents/Resources/inbox.py" --install '创作平台上的完整账号名'
