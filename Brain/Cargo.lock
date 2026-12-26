@@ -328,6 +328,7 @@ name = "desk-brain"
 version = "0.1.0"
 dependencies = [
  "apxinf-core",
+ "apxinf-mlx",
  "apxinf-model",
  "apxinf-tokenizer",
  "serde",

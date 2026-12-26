@@ -8,7 +8,13 @@ publish = false
 name = "DeskBrain"
 path = "src/main.rs"
 
+[lib]
+name = "desk_selector"
+path = "src/selector.rs"
+crate-type = ["staticlib"]
+
 [dependencies]
+apxinf-mlx = { path = "apxinf/crates/apxinf-mlx", features = ["native"] }
 apxinf-core = { path = "apxinf/crates/apxinf-core" }
 apxinf-model = { path = "apxinf/crates/apxinf-model", features = ["mlx"] }
 apxinf-tokenizer = { path = "apxinf/crates/apxinf-tokenizer" }
