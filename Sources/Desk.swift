@@ -1,5 +1,5 @@
 import SwiftUI
-enum Phase: Equatable { case idle, listening, observing, thinking, review, executing, speaking, failed }
+enum Phase: Equatable { case idle, listening, observing, thinking, review, question, executing, speaking, failed }
 struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: String }
 @MainActor final class Desk: ObservableObject {
     static let panelTitle = "Apxel Live · 本机"
@@ -12,6 +12,7 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
     @Published var target = "未选择应用"
     var model: String { localChat ? "Qwen3 · 本机问答" : visionStatus }
     @Published var localChat = false
+    @Published private(set) var computerMode = false
     @Published var directVoice = true
     @Published var stopByVoice = true
     @Published var listeningForStop = false
@@ -22,7 +23,8 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
     var recordingByHold: Bool { recording?.source == .shortcut }
     @Published var holdShortcutAvailable = false
     @Published var shortcutWarning: String?
-    var recordingDirectly: Bool { !localChat && directVoice }
+    var recordingDirectly: Bool { !computerMode && !localChat && directVoice }
+    var canResumeComputer: Bool { computerMode && computer.resumable && (phase == .idle || phase == .failed) }
     var reviewLabel: String {
         switch plan {
         case .consult, .analyze: return "本机推理"
@@ -43,6 +45,11 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
     private let desktop = Desktop()
     private let brain = Inference()
     private let voice = Voice()
+    private lazy var computer: ComputerAgent = {
+        let agent = ComputerAgent(desktop: desktop, brain: brain)
+        agent.event = { [weak self] event in self?.receiveComputer(event) }
+        return agent
+    }()
     private var tracked: NSRunningApplication?
     private var task: Task<Void,Never>?
     private var watch: Task<Void,Never>?
@@ -51,6 +58,7 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
     private var choices = [DeskItem]()
     private var pointed: (item: DeskItem, expires: Date)?
     private enum Plan {
+        case computer
         case consult(MiniTask), calculate(Calculation)
         case launch(LaunchTarget, String?), draft(String), manipulate(DeskItem, String?), analyze(Data, String)
     }
@@ -62,13 +70,20 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
     init() {
         voice.level = { [weak self] value in self?.listeningLevel = value }
         voice.onCaptureStart = { [weak self] in
-            guard let self, self.recordingByHold else { return }
+            guard let self, self.recordingByHold, self.recordingDirectly else { return }
             self.brain.prepareVoice()
         }
         voice.transcript = { [weak self] text, final in
             guard let self, self.phase == .listening else { return }
             self.prompt = text
-            if final { self.phase = .idle; self.send() }
+            if final {
+                guard !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else {
+                    self.fail("没听清楚，请重新说一次。")
+                    return
+                }
+                self.phase = .idle
+                self.send()
+            }
         }
         voice.recording = { [weak self] data, hint, finish in
             guard let self, self.phase == .listening else { return }
@@ -106,8 +121,85 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
     func toggleSize() { expanded.toggle(); if expanded { focusTick += 1 } }
     func hide() { if phase != .idle || watching { stop() }; panel?.orderOut(nil) }
     func quit() { NSApp.terminate(nil) }
-    func clear() { pointed = nil; stop(); prompt = ""; interruptedCommand = nil; message = ""; title = ""; history = []; clearImage(); focusTick += 1 }
+    func clear() {
+        stop()
+        if computerMode { computer.clear() }
+        prompt = ""
+        interruptedCommand = nil
+        message = ""
+        title = ""
+        history = []
+        clearImage()
+        focusTick += 1
+    }
     func example(_ text: String) { prompt = text; send() }
+
+    func toggleComputerMode() {
+        guard !localChat, phase == .idle || phase == .failed else { return }
+        let draft = prompt
+        clear()
+        prompt = draft
+        computerMode.toggle()
+        retarget()
+    }
+
+    func resumeComputer() {
+        guard canResumeComputer, prompt.isEmpty else { return }
+        resetTurn()
+        retarget()
+        guard let pid = windowPID else { fail("请先切到目标应用。"); return }
+        computer.resume(pid:pid)
+    }
+
+    private func submitComputer(_ query: String) {
+        let phrase = query.trimmingCharacters(in: .punctuationCharacters.union(.whitespacesAndNewlines))
+        if Voice.isStop(phrase) || ["停止任务", "取消任务", "取消操作"].contains(phrase) { stop(); return }
+        let answer = computer.awaitingAnswer
+        if !answer && computer.active { computer.pause() }
+        let recordedPID = recording?.pid
+        resetTurn()
+        retarget()
+        guard let pid = windowPID, recordedPID == nil || recordedPID == pid else {
+            fail("请切到目标应用，再提交指令。")
+            return
+        }
+        if answer {
+            panel?.resignKey()
+            computer.answer(query)
+        } else if canResumeComputer && ["继续", "继续任务", "恢复任务"].contains(phrase) {
+            resumeComputer()
+        } else {
+            computer.start(query, pid:pid)
+        }
+    }
+
+    private func receiveComputer(_ event: ComputerAgent.Event) {
+        guard computerMode else { return }
+        voicePreview = nil
+        switch event {
+        case let .status(heading, detail):
+            title = heading
+            message = detail
+            phase = .executing
+            listenForStop()
+        case let .review(heading, detail, preview):
+            review(.computer, heading, detail)
+            voicePreview = preview
+            expanded = true
+        case .question(let question):
+            voice.endStopMonitor()
+            title = "需要补充信息"
+            message = question
+            phase = .question
+            expanded = true
+            panel?.makeKeyAndOrderFront(nil)
+            focusTick += 1
+        case let .finished(heading, detail):
+            finish(heading, detail)
+        case .failed(let explanation):
+            fail(explanation)
+        }
+    }
 
     func recallCommand() {
         guard let interruptedCommand, prompt.isEmpty, phase != .listening else { return }
@@ -150,16 +242,23 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
     func shutdown() { stop(); brain.cancel() }
     func stop() {
         pointed = nil
+        if computerMode && computer.active { computer.pause() }
         if recordingByHold { brain.cancel() }
         let wasExecuting = phase == .executing
         let previous = message
         let retain = phase == .thinking || phase == .speaking
         resetTurn()
         endWatch()
+        if canResumeComputer {
+            title = "电脑任务已暂停"
+            message = "已执行的操作会保留。继续前会重新核对目标窗口。"
+            return
+        }
         title = wasExecuting ? "已停止后续步骤，请核对目标窗口" : "已停止"
         if retain { message = previous }
     }
     private func fail(_ text: String) {
+        if computerMode && computer.active { computer.pause() }
         voice.endStopMonitor()
         voicePreview = nil
         clearRecording()
@@ -183,7 +282,7 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
     }
 
     func beginHold() {
-        guard recordingDirectly, phase != .listening, phase != .observing, picker == nil, prompt.isEmpty else { return }
+        guard recordingDirectly || computerMode, phase != .listening, phase != .observing, picker == nil, prompt.isEmpty else { return }
         startRecording(.shortcut)
     }
 
@@ -193,10 +292,17 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
     }
 
     private func startRecording(_ source: CaptureSource) {
+        if computerMode && computer.active && !computer.awaitingAnswer { computer.pause() }
         replaceTurn()
         prompt = ""
         phase = .listening
-        if recordingDirectly {
+        if computerMode {
+            retarget()
+            recording = (source, windowPID)
+            title = computer.awaitingAnswer ? "请补充任务信息" : "说出电脑任务"
+            message = recordingByHold ? "松开空格结束本机听写。" : "点 ✓ 结束本机听写。"
+            voice.listen()
+        } else if recordingDirectly {
             retarget()
             recording = (source, windowPID)
             title = recordingByHold ? "松开空格开始本机推理 · 最长 12 秒" : "说出目标，点 ✓ 结束 · 最长 12 秒"
@@ -219,6 +325,11 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
         }
         let text = hint.trimmingCharacters(in:.whitespacesAndNewlines)
         if Voice.isStop(text) { stop(); return }
+        if computerMode {
+            guard !text.isEmpty else { fail("电脑任务需要本机听写结果，请输入目标。"); return }
+            submitComputer(text)
+            return
+        }
         guard !wav.isEmpty else { fail("没有录到声音。"); return }
         var frame: Data?
         if let image = context {
@@ -241,9 +352,17 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
     }
 
     private func listenForStop() {
-        if voiceTurn && stopByVoice && !CommandLine.arguments.dropFirst().contains(where: { $0.hasPrefix("--check") }) {
-            voice.monitorStop { [weak self] in self?.stop() }
-        }
+        guard (voiceTurn || computerMode), stopByVoice,
+              !CommandLine.arguments.dropFirst().contains(where: { $0.hasPrefix("--check") }) else { return }
+        let change: (() -> Void)? = computerMode ? { [weak self] in
+            guard let self else { return }
+            self.computer.pause()
+            self.recording = (.button, self.windowPID)
+            self.phase = .listening
+            self.title = "已暂停，听取新任务"
+            self.message = "说出完整的新目标，点 ✓ 结束。本机听写后请核对。"
+        } : nil
+        voice.monitorStop({ [weak self] in self?.stop() }, change:change)
     }
 
     private func review(_ action: Plan, _ heading: String, _ detail: String) {
@@ -263,6 +382,11 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
         voicePreview = nil
         guard Date() <= validUntil else { fail("预览已过期，请再次发出指令。"); return }
         phase = .executing
+        if case .computer = action {
+            panel?.resignKey()
+            computer.confirm()
+            return
+        }
         listenForStop()
         if case .consult(let turn) = action { consult(turn); return }
         if case .analyze(let bytes, let question) = action {
@@ -313,13 +437,14 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
                     let result = try await desktop.perform(item, text: text)
                     try Task.checkCancellation()
                     finish("\(target) · 操作回读",result ?? "已请求\(text == nil ? "点击" : "输入")，未能验证结果，请查看目标窗口。")
-                case .analyze, .consult: return
+                case .analyze, .consult, .computer: return
                 }
             } catch { if !Task.isCancelled { fail(error.localizedDescription) } }
         }
     }
 
     func inspect() {
+        guard !computerMode else { return }
         resetTurn()
         clearImage()
         retarget()
@@ -550,6 +675,7 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
         let query = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         prompt = ""
         if query == "停止" || query == "取消" { stop(); return }
+        if computerMode { submitComputer(query); return }
         replaceTurn()
         let intent = Intent.parse(query)
         if watching && !localChat {
@@ -619,6 +745,7 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
     }
 
     func attach() {
+        guard !computerMode else { return }
         let dialog = NSOpenPanel()
         dialog.allowedContentTypes = [.image]
         dialog.allowsMultipleSelection = false
@@ -630,11 +757,13 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
 
     func switchMode() {
         clear()
+        computerMode = false
         localChat.toggle()
     }
     func clearImage() { endWatch(); context = nil }
 
     func toggleWatch() {
+        guard !computerMode else { return }
         if watching { endWatch(); return }
         resetTurn()
         retarget()
@@ -667,6 +796,7 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
     }
 
     func capture() {
+        guard !computerMode else { return }
         resetTurn()
         clearImage()
         do { try Screen.authorize() } catch { fail(error.localizedDescription); return }

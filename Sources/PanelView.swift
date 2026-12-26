@@ -17,7 +17,7 @@ struct PanelView: View {
     private var tint: Color {
         switch desk.phase {
         case .failed: return Ink.coral
-        case .review: return Ink.gold
+        case .review, .question: return Ink.gold
         default: return Ink.mint
         }
     }
@@ -29,6 +29,7 @@ struct PanelView: View {
         case .observing: return "正在查看"
         case .thinking: return "正在思考"
         case .review: return "等待确认"
+        case .question: return "等待补充"
         case .executing: return "正在执行"
         case .speaking: return "正在朗读"
         case .failed: return "未能完成"
@@ -94,7 +95,7 @@ struct PanelView: View {
             .buttonStyle(.plain)
             .help("展开 " + Desk.panelTitle)
             if desk.phase == .listening { microphone }
-            if working || desk.phase == .review || desk.watching { stop }
+            if working || desk.phase == .review || desk.phase == .question || desk.watching { stop }
         }
         .padding(.leading, 16)
         .padding(.trailing, 13)
@@ -113,6 +114,20 @@ struct PanelView: View {
                 .font(.system(size:12))
             }
             if hasResult { result } else { welcome }
+            if desk.canResumeComputer && desk.prompt.isEmpty {
+                Button(action:desk.resumeComputer) {
+                    HStack(spacing:8) {
+                        Label("继续任务", systemImage:"play.fill").foregroundStyle(Ink.mint)
+                        Spacer()
+                        Text("重新核对窗口和进度").foregroundStyle(Ink.muted)
+                        Image(systemName:"chevron.right").font(.system(size:10))
+                    }
+                    .font(.system(size:12.5))
+                    .padding(.horizontal,11)
+                    .frame(height:34)
+                }
+                .buttonStyle(DeskButton(.chip))
+            }
             if let command = desk.interruptedCommand, desk.prompt.isEmpty, desk.phase != .listening {
                 Button(action: desk.recallCommand) {
                     HStack(spacing: 8) {
@@ -161,21 +176,37 @@ struct PanelView: View {
                     .help(desk.model)
             }
             Spacer(minLength: 4)
+            if !desk.localChat {
+                Button(action:desk.toggleComputerMode) {
+                    Label("电脑任务", systemImage:"cursorarrow.motionlines")
+                        .font(.system(size:12,weight:.semibold))
+                        .padding(.horizontal,9)
+                        .frame(height:28)
+                }
+                .buttonStyle(DeskButton(desk.computerMode ? .primary : .chip))
+                .disabled(working || desk.phase == .review || desk.phase == .question)
+                .accessibilityValue(desk.computerMode ? "已开启" : "已关闭")
+                .help(desk.computerMode ? "退出电脑任务并清除进度" : "连续观察和操作前台窗口")
+            }
             icon(desk.speak ? "speaker.wave.2.fill" : "speaker.slash",
                  desk.speak ? "关闭自动朗读" : "开启自动朗读",
                  color: desk.speak ? Ink.mint : Ink.muted) { desk.speak.toggle() }
             Menu {
-                Button(desk.watching ? "停止跟随窗口" : "跟随目标窗口", systemImage: "rectangle.dashed.badge.record", action: desk.toggleWatch)
-                    .disabled(working || desk.phase == .review)
-                if !desk.localChat {
-                    Toggle("MiniCPM-o 直接听取录音", isOn:$desk.directVoice)
+                if !desk.computerMode {
+                    Button(desk.watching ? "停止跟随窗口" : "跟随目标窗口", systemImage: "rectangle.dashed.badge.record", action: desk.toggleWatch)
                         .disabled(working || desk.phase == .review)
-                    Toggle("执行期间在本机听取停止口令", isOn:$desk.stopByVoice)
-                        .disabled(working || desk.phase == .review || !desk.directVoice)
+                    if !desk.localChat {
+                        Toggle("MiniCPM-o 直接听取录音", isOn:$desk.directVoice)
+                            .disabled(working || desk.phase == .review)
+                    }
+                }
+                if !desk.localChat {
+                    Toggle(desk.computerMode ? "执行期间在本机听取停止或改令" : "执行期间在本机听取停止口令", isOn:$desk.stopByVoice)
+                        .disabled(working || desk.phase == .review || (!desk.computerMode && !desk.directVoice))
                     Divider()
                 }
                 Button(desk.localChat ? "切到 MiniCPM-o 4.5 操作电脑" : "切到本机 Qwen3 问答", action: desk.switchMode)
-                    .disabled(working || desk.phase == .review)
+                    .disabled(working || desk.phase == .review || desk.phase == .question)
                 Button("清空对话", systemImage: "trash", action: desk.clear)
                     .disabled(working || desk.phase == .review)
                 Divider()
@@ -195,6 +226,9 @@ struct PanelView: View {
     }
 
     private var voiceHint: String {
+        if desk.computerMode {
+            return desk.holdShortcutAvailable ? "按住 ⌃⌥空格本机听写，或输入目标。确认后分步执行。" : "点麦克风本机听写，或输入目标。确认后分步执行。"
+        }
         if !desk.directVoice { return "本机听写，确认后处理文字和选定画面" }
         if desk.holdShortcutAvailable { return "按住 ⌃⌥空格说话，松开推理。点麦克风可先预览。" }
         return "点麦克风录音，确认后交给 MiniCPM-o"
@@ -204,7 +238,8 @@ struct PanelView: View {
         VStack(spacing: 12) {
             wave.frame(width: 316, height: 60)
                 .accessibilityHidden(true)
-            Text(desk.localChat ? "想问点什么？" : (desk.directVoice ? "说出要做的事" : "想让我帮你做什么？"))
+            Text(desk.computerMode ? "想在电脑上完成什么？" :
+                    (desk.localChat ? "想问点什么？" : (desk.directVoice ? "说出要做的事" : "想让我帮你做什么？")))
                 .font(.system(size: 19, weight: .medium))
             if !desk.localChat {
                 Text(voiceHint).font(.system(size:12)).foregroundStyle(Ink.muted)
@@ -212,6 +247,9 @@ struct PanelView: View {
             HStack(spacing: 8) {
                 if desk.localChat {
                     example("怎样整理会议记录？", "square.and.pencil")
+                } else if desk.computerMode {
+                    example("打开计算器，显示边栏", "sidebar.left")
+                    example("向下滚动一页", "arrow.down")
                 } else {
                     example("打开计算器", "plus.forwardslash.minus")
                     if desk.access { example("128 × 36", "number") }
@@ -258,10 +296,11 @@ struct PanelView: View {
                     .lineLimit(2)
                     .help(desk.title.isEmpty ? phaseName : desk.title)
                 Spacer(minLength: 0)
-                if working || desk.watching { stop }
+                if working || desk.watching || desk.phase == .question { stop }
             }
             if desk.listeningForStop {
-                Label("本机正在监听「停一下」 · Esc 也可停止", systemImage:"waveform")
+                Label(desk.computerMode ? "本机监听中 · 说「停一下」或「改成…」 · Esc 暂停" :
+                        "本机正在监听「停一下」 · Esc 也可停止", systemImage:"waveform")
                     .font(.system(size:12)).foregroundStyle(Ink.mint)
             }
             if let image = desk.voicePreview {
@@ -276,7 +315,7 @@ struct PanelView: View {
                 }
                 .buttonStyle(.plain)
                 .help("放大查看画面和操作卡")
-                .accessibilityLabel("放大查看本次操作卡")
+                .accessibilityLabel(desk.computerMode ? "放大查看目标窗口" : "放大查看本次操作卡")
                 .popover(isPresented:$showCard) {
                     ScrollView { Image(nsImage:image).resizable().scaledToFit() }
                         .frame(width:min(image.size.width,660),height:min(image.size.height,520))
@@ -339,6 +378,8 @@ struct PanelView: View {
     }
 
     private var promptHint: String {
+        if desk.phase == .question { return "补充信息，回车继续…" }
+        if desk.computerMode && desk.recordingByHold { return "松开空格结束听写" }
         if desk.phase == .listening { return desk.recordingByHold ? "松开空格开始推理" : "点 ✓ 结束录音" }
         if working && desk.phase != .observing { return "输入新指令，回车替换当前任务…" }
         return desk.localChat || desk.context != nil ? "输入问题…" : "输入操作目标…"
@@ -374,12 +415,14 @@ struct PanelView: View {
             .frame(minHeight: 25)
             HStack(spacing: 4) {
                 Group {
-                    icon("viewfinder", "框选屏幕区域", action: desk.capture)
-                    icon("photo", "添加本地图片", action: desk.attach)
-                    icon("list.bullet.rectangle", desk.access ? "查看当前窗口控件" : "需要先授权辅助功能",
-                         action: desk.inspect)
-                        .disabled(!desk.access || desk.localChat)
-                    Divider().frame(height: 14).padding(.horizontal, 4)
+                    if !desk.computerMode {
+                        icon("viewfinder", "框选屏幕区域", action: desk.capture)
+                        icon("photo", "添加本地图片", action: desk.attach)
+                        icon("list.bullet.rectangle", desk.access ? "查看当前窗口控件" : "需要先授权辅助功能",
+                             action: desk.inspect)
+                            .disabled(!desk.access || desk.localChat)
+                        Divider().frame(height: 14).padding(.horizontal, 4)
+                    }
                     Button(action: desk.retarget) {
                         HStack(spacing: 5) {
                             Image(systemName: "macwindow")
@@ -432,10 +475,11 @@ struct PanelView: View {
 
     private var stop: some View {
         let cancel = desk.phase == .review || desk.phase == .listening
+        let pause = desk.computerMode && (desk.phase == .executing || desk.phase == .question)
         return Button(action: desk.stop) {
             HStack(spacing: 5) {
-                Image(systemName: cancel ? "xmark" : "stop.fill").font(.system(size: 10, weight: .semibold))
-                Text(cancel ? "取消" : "停止")
+                Image(systemName: pause ? "pause.fill" : (cancel ? "xmark" : "stop.fill")).font(.system(size: 10, weight: .semibold))
+                Text(pause ? "暂停" : (cancel ? "取消" : "停止"))
             }
             .font(.system(size: 12, weight: .medium))
             .foregroundStyle(cancel ? Ink.cream : Ink.coral)
@@ -443,7 +487,7 @@ struct PanelView: View {
             .frame(height: 30)
         }
         .buttonStyle(DeskButton(.chip))
-        .help(cancel ? "取消当前操作（Esc）" : "停止当前任务（Esc）")
+        .help(pause ? "暂停当前任务（Esc）" : (cancel ? "取消当前操作（Esc）" : "停止当前任务（Esc）"))
     }
 
     private func icon(_ symbol: String, _ hint: String, color: Color = Ink.muted,
