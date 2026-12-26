@@ -92,6 +92,27 @@ def stage(path, source, account, tool):
     return job
 
 
+def propose_title(name):
+    if Path(name).name != name or not name.startswith("job."):
+        raise ValueError("请指定原发布任务")
+    job = JOBS / name
+    if job.is_symlink():
+        raise ValueError("无效的任务目录")
+    record = json.loads((job / "receipt.json").read_bytes())
+    filename = record["archive"]
+    if Path(filename).name != filename:
+        raise ValueError("无效的归档文件名")
+    source = ROOT / "已排期" / filename
+    if digest(source) != record["sourceDigest"]:
+        raise ValueError("已排期的 ZIP 与原始素材不符")
+    tool = (HERE.parent / "MacOS/ApxelPrepare" if HERE.name == "Resources"
+            else HERE.parent / "build/publisher/ApxelPrepare")
+    with tempfile.TemporaryDirectory(dir=job) as temp:
+        subprocess.run(["/usr/bin/python3", "-I", str(HERE / "prepare.py"), str(source), temp], check=True)
+        subprocess.run([str(tool), str(job), record["account"], "--propose-title",
+                        str(Path(temp) / "input.json")], check=True)
+
+
 def archive(path, folder, message):
     target = ROOT / folder
     target.mkdir(mode=0o700, exist_ok=True)
@@ -178,19 +199,26 @@ def main(argv):
         install(argv[1])
         return
     with (JOBS / "queue.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if argv[:1] == ["--run"]:
+                return
+            sys.exit("队列正在处理任务，请稍后再试。")
         if argv[:1] == ["--add"] and len(argv) > 1:
             for filename in argv[1:]:
                 add(Path(filename).absolute())
         elif len(argv) == 2 and argv[0] == "--retry":
             retry(argv[1])
+        elif len(argv) == 2 and argv[0] == "--propose-title":
+            propose_title(argv[1])
         elif len(argv) == 2 and argv[0] == "--prepare":
             for path in archives(INBOX):
                 stage(path, digest(path), argv[1], HERE.parent / "build/publisher/ApxelPrepare")
         elif len(argv) == 2 and argv[0] == "--run":
             run(argv[1])
         else:
-            sys.exit("Usage: inbox.py --discover | --add ZIP ... | --retry NAME | --install ACCOUNT | --prepare ACCOUNT | --run ACCOUNT")
+            sys.exit("Usage: inbox.py --discover | --add ZIP ... | --retry NAME | --propose-title JOB | --install ACCOUNT | --prepare ACCOUNT | --run ACCOUNT")
 
 
 if __name__ == "__main__":

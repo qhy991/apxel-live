@@ -48,7 +48,29 @@ with tempfile.TemporaryDirectory(dir=Path.cwd()/"build"/"publisher") as root:
     prep(j2)
     repeat=draft(j2)
     assert repeat.returncode!=0 and '禁止重复' in repeat.stderr,repeat
+    original = dict(sourceDigest=data['sourceDigest'], title=data['title'], account="Synthetic",
+                    scheduledFor="2026-12-27 20:00", state="listed", infra=True, requestedGroup="Agent4Infra")
+    receipt.write_text(json.dumps(original))
+    recovered=base/'recovered.json'
+    recovered.write_text(json.dumps({**data,'title':'批量推理性能实测','body':'不匹配的正文'}))
+    command=('--propose-title',str(recovered))
+    change=job/'title-revision.json'
+    assert draft(job,*command).returncode!=0 and not change.exists()
+    recovered.write_text(json.dumps({**data,'title':'批量推理性能实测'}))
+    assert draft(job,*command).returncode==0
+    proposed=json.loads(change.read_text())
+    assert proposed['stage']=='proposed' and proposed['newTitle']=='批量推理性能实测'
+    assert proposed['oldTitle']==original['title'] and proposed['scheduledFor']==original['scheduledFor']
+    assert draft(job,*command).returncode!=0 and json.loads(change.read_text())==proposed
+    assert json.loads(receipt.read_text())==original and (base/(data['sourceDigest']+'.submitted')).read_text()=='first'
+    print('PASS title-only proposal, unchanged original, refusal on different body or repeated proposal')
     (job/'images'/'extra.png').write_bytes(pic)
     invalid=draft(job)
     assert invalid.returncode!=0 and '目录' in invalid.stderr,invalid
+    long_title='LocalEngine 在统一内存上的批量推理和显存占用实测'
+    with zipfile.ZipFile(path,'w') as z:
+        z.writestr('card_01.png',pic)
+        z.writestr('copy.txt','标题：'+long_title+'\n正文：测试笔记')
+    assert prep(base/'long')['title']==long_title
     print('PASS paired ordering, extraction, image checks, 2 tags, cached classification, invalid decisions, active lock, pin, submission receipt, duplicate lock, changed directory refusal')
+    print('PASS retained complete long author title for compression')

@@ -153,7 +153,7 @@ extension CreatorChrome {
                 guard let open = try picker(current), open.enabled else { throw DeskError("未找到选择群聊入口。") }
                 guard !current.settings.contains(where:\.isGroupName) else { throw DeskError("选择群聊前已有同名项，停止。") }
                 let before = current
-                try clickGroupControl(open)
+                try clickVerifiedControl(open)
                 var searched = false
                 let choice: Field = try waitUntil(8,"未找到完整匹配的 Agent4Infra 群聊。") {
                     current = try form()
@@ -180,11 +180,11 @@ extension CreatorChrome {
                         !before.items.contains { CFEqual($0.el,item.el) }
                 }
                 guard confirm.count <= 1 else { throw DeskError("群聊确认入口不唯一。") }
-                try clickGroupControl(choice)
+                try clickVerifiedControl(choice)
                 current = try form()
                 if let button = confirm.first,
                    let live = current.items.first(where:{ CFEqual($0.el,button.el) && $0.option == button.option && $0.enabled }) {
-                    try clickGroupControl(live)
+                    try clickVerifiedControl(live)
                 }
                 try blur()
                 current = try form()

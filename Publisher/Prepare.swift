@@ -5,17 +5,24 @@ import AppKit
         do {
             let args = CommandLine.arguments
             let classify = args.count == 4 && args[3] == "--classify"
-            guard args.count == 3 || classify else { throw DeskError("Usage: ApxelPrepare job account [--classify]") }
+            let retitle = args.count == 5 && args[3] == "--propose-title"
+            guard args.count == 3 || classify || retitle else { throw DeskError("Usage: ApxelPrepare job account [--classify | --propose-title input.json]") }
             let folder = URL(fileURLWithPath:args[1], isDirectory:true).standardizedFileURL
             let lock = open(folder.deletingLastPathComponent().appendingPathComponent("active.lock").path,
                             O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
             guard lock >= 0 else { throw DeskError("无法锁定发布任务。") }
             defer { close(lock) }
             guard flock(lock, LOCK_EX | LOCK_NB) == 0 else { throw DeskError("已有发布任务正在进行。") }
-            var draft = try JSONDecoder().decode(Draft.self,from: Data(contentsOf:folder.appendingPathComponent("input.json")))
-            _ = try draft.validate(folder)
             let brain = PublisherBrain()
             defer { brain.close() }
+            if retitle {
+                let job = try PublishJob.load(folder,account:args[2])
+                let source = try JSONDecoder().decode(Draft.self, from:Data(contentsOf:URL(fileURLWithPath:args[4])))
+                try TitleRevision.propose(for:job,source:source,brain:brain)
+                return
+            }
+            var draft = try JSONDecoder().decode(Draft.self,from: Data(contentsOf:folder.appendingPathComponent("input.json")))
+            _ = try draft.validate(folder)
             let result = folder.appendingPathComponent("draft.json")
             if FileManager.default.fileExists(atPath:result.path) {
                 let before = try JSONDecoder().decode(Draft.self,from:Data(contentsOf:result))
@@ -24,7 +31,7 @@ import AppKit
                 }
                 draft.title = before.title
             } else {
-                draft.title = try brain.title(explicit:draft.title,body:draft.body,cover:draft.images[0])
+                draft.title = try brain.title(explicit:draft.title,body:draft.body,cover:draft.images[0],archive:draft.archive)
                 try JSONEncoder().encode(draft).write(to:result,options:.withoutOverwriting)
             }
             let pin=try draft.validate(folder)

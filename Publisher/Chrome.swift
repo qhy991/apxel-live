@@ -197,10 +197,13 @@ struct CreatorPage {
         try key(36)
     }
     func page(_ paths:[String]) throws -> CreatorPage? {
+        try creatorPage(allowing: { paths.contains($0.path) })
+    }
+    func creatorPage(allowing accepts: (URL) -> Bool) throws -> CreatorPage? {
         try guardFocus()
         guard let w = own, let root = w.find({ $0.role == "AXWebArea" }),
               let u = root.url, u.scheme == "https", u.host == "creator.xiaohongshu.com", u.port == nil,
-              paths.contains(u.path) else { return nil }
+              accepts(u) else { return nil }
         return CreatorPage(location:u,root:root,items:Field.tree(root))
     }
     func read(_ path:String, account:String, timeout:Double = 22, until test:(CreatorPage)->Bool) throws -> CreatorPage {

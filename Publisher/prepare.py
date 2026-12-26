@@ -88,7 +88,7 @@ def caption(raw):
     body = "".join(out).strip()
     if not body:
         raise InvalidPost("missing_body")
-    return title if len(title) <= 20 else "", body
+    return title, body
 
 
 def prepare(source, job):

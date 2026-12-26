@@ -13,7 +13,9 @@ import time
 import wave
 
 
-ASSETS = Path(__file__).resolve().parent
+PUBLISHER = sys.argv[1:] == ["--publisher"]
+ASSETS = (Path.home() / "Applications/Apxel Voice Local.app/Contents/Resources"
+          if PUBLISHER else Path(__file__).resolve().parent)
 ENGINE = ASSETS.parent / "MacOS/desk-voice-engine"
 WEIGHTS = Path.home() / "Models/MiniCPM-o-4_5-gguf"
 MODEL = "MiniCPM-o-4_5-Q4_K_M.gguf"
@@ -151,7 +153,9 @@ def serve(engine, lock):
         except BlockingIOError:
             error("本机已有 MiniCPM-o 会话，请在原浮窗操作或稍后重试。")
             return
-        signal.alarm(110)
+        # The publisher enforces a per-request deadline in PublisherBrain.
+        if not PUBLISHER:
+            signal.alarm(110)
         try:
             event = answer(line, engine)
         except TimeoutError:

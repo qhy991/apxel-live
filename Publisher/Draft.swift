@@ -67,6 +67,13 @@ struct PublishJob {
     let account:String
     var marker:URL { folder.deletingLastPathComponent().appendingPathComponent(draft.sourceDigest+".submitted") }
     var receipt:URL { folder.appendingPathComponent("receipt.json") }
+    static func load(_ folder: URL, account: String) throws -> PublishJob {
+        let draft = try JSONDecoder().decode(Draft.self, from: Data(contentsOf: folder.appendingPathComponent("draft.json")))
+        let pin = try String(contentsOf: folder.appendingPathComponent("draft.sha256"), encoding: .utf8)
+        let job = PublishJob(folder:folder, draft:draft, fingerprint:pin, account:account)
+        try job.verify()
+        return job
+    }
     func verify() throws {
         guard try draft.validate(folder) == fingerprint, !draft.title.isEmpty, draft.title.utf16.count <= 20 else {
             throw DeskError("任务内容发生变化，停止发布。")

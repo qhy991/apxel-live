@@ -158,7 +158,7 @@ extension CreatorPage {
                 logStep("ACCESS ready")
                 return
             }
-            guard args.count == 4 && args[1]=="--schedule", !args[3].isEmpty else { throw DeskError("请把要定时发布的 ZIP 放进主目录下的 Apxel/待发布 文件夹。") }
+            guard args.count == 4 && ["--schedule", "--revise-title"].contains(args[1]), !args[3].isEmpty else { throw DeskError("请把要定时发布的 ZIP 放进主目录下的 Apxel/待发布 文件夹。") }
             let folder=URL(fileURLWithPath:args[2],isDirectory:true).standardizedFileURL
             let jobs=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Apxel Publisher/Jobs",isDirectory:true)
             guard folder.deletingLastPathComponent().path == jobs.path, folder.resolvingSymlinksInPath().path == folder.path,
@@ -166,8 +166,13 @@ extension CreatorPage {
             let lock = open(jobs.appendingPathComponent("active.lock").path,O_RDWR|O_CREAT,0o600)
             guard lock>=0 && flock(lock,LOCK_EX|LOCK_NB)==0 else { throw DeskError("已有发布任务正在进行。") }
             defer { close(lock) }
-            let job=PublishJob(folder:folder,draft:try JSONDecoder().decode(Draft.self,from:Data(contentsOf:folder.appendingPathComponent("draft.json"))),fingerprint:try String(contentsOf:folder.appendingPathComponent("draft.sha256"),encoding:.utf8),account:args[3])
-            try job.verify()
+            let job = try PublishJob.load(folder,account:args[3])
+            if args[1] == "--revise-title" {
+                let change = try TitleRevision.read(for:job)
+                try authorize()
+                try TitleEditor(job:job,chrome:CreatorChrome()).run(change)
+                return
+            }
             guard !FileManager.default.fileExists(atPath:job.marker.path) else { throw DeskError("本素材曾尝试提交，禁止重复发布。") }
             guard let decision = try InfraDecision.load(for:job) else { throw DeskError("本机模型尚未完成分类。") }
             guard let receipt = try JSONSerialization.jsonObject(with: Data(contentsOf:job.receipt)) as? [String:Any],

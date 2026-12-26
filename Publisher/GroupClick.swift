@@ -49,14 +49,14 @@ private extension AXUIElement {
 }
 
 extension CreatorChrome {
-    func clickGroupControl(_ field: Field) throws {
+    func clickVerifiedControl(_ field: Field) throws {
         let system = AXUIElementCreateSystemWide()
         func checkedCenter() throws -> CGPoint? {
             try guardFocus()
             let live = Field(field.el)
             guard live.enabled, live.role == field.role, live.caption == field.caption, let window = front,
                   field.el.element("AXWindow").map({ CFEqual($0,window) }) ?? field.el.isInside(window,depth:48)
-            else { throw DeskError("群聊选项或所属窗口发生变化。") }
+            else { throw DeskError("控件或所属窗口发生变化。") }
             guard let box = field.el.groupBounds else { return nil }
             let center = CGPoint(x:box.midX,y:box.midY)
             var result: AXUIElement?
@@ -68,23 +68,23 @@ extension CreatorChrome {
         if point == nil {
             try guardFocus()
             let status = AXUIElementPerformAction(field.el,"AXScrollToVisible" as CFString)
-            logStep("GROUP scroll status=\(status.rawValue)")
-            point = try waitUntil(3,"群聊控件不可见或被遮挡，未点击。",checkedCenter)
+            logStep("CONTROL scroll status=\(status.rawValue)")
+            point = try waitUntil(3,"控件不可见或被遮挡，未点击。",checkedCenter)
         }
         guard let point,
               let move = CGEvent(mouseEventSource:nil,mouseType:.mouseMoved,mouseCursorPosition:point,mouseButton:.left),
               let down = CGEvent(mouseEventSource:nil,mouseType:.leftMouseDown,mouseCursorPosition:point,mouseButton:.left),
               let up = CGEvent(mouseEventSource:nil,mouseType:.leftMouseUp,mouseCursorPosition:point,mouseButton:.left)
-        else { throw DeskError("无法生成群聊点击事件。") }
+        else { throw DeskError("无法生成点击事件。") }
         for event in [move,down,up] { event.flags = [] }
         for event in [down,up] { event.setIntegerValueField(.mouseEventClickState,value:1) }
         move.post(tap:.cghidEventTap)
         pause(0.15)
-        guard try checkedCenter() == point else { throw DeskError("群聊控件位置发生变化，未点击。") }
+        guard try checkedCenter() == point else { throw DeskError("控件位置发生变化，未点击。") }
         try guardFocus()
         down.post(tap:.cghidEventTap)
         up.post(tap:.cghidEventTap)
         pause(0.4)
-        logStep("GROUP click hit-tested role=\(field.role)")
+        logStep("CONTROL click hit-tested role=\(field.role)")
     }
 }
