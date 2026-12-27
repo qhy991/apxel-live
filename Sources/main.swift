@@ -81,6 +81,7 @@ final class DeskApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         panel.delegate = self
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         status = item
+        PublishingMenu.statusItem = item
         item.button?.image = NSImage(systemSymbolName:"waveform.badge.mic", accessibilityDescription:Desk.panelTitle)
         item.button?.target = self
         item.button?.action = #selector(toggle)
@@ -199,10 +200,10 @@ final class DeskApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 item.target = self
             }
             let publishing = NSMenu(title:"小红书发布")
-            for (title,action) in [("投递 ZIP 自动排期…",#selector(addArchive)),
-                                   ("打开待发布文件夹",#selector(showInbox)),
-                                   ("查看投递记录",#selector(showRecords))] {
-                publishing.addItem(withTitle:title,action:action,keyEquivalent:"").target = self
+            for entry in PublishingMenu.items {
+                let item = publishing.addItem(withTitle:entry.title,action:#selector(publishCommand(_:)),keyEquivalent:"")
+                item.representedObject = entry
+                item.target = self
             }
             menu.addItem(withTitle:publishing.title,action:nil,keyEquivalent:"").submenu = publishing
             menu.addItem(.separator())
@@ -210,9 +211,9 @@ final class DeskApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
             if let b = status?.button { menu.popUp(positioning:nil,at:NSPoint(x:0,y:b.bounds.height),in:b) }
         } else if panel.isVisible { state.hide() } else { show() }
     }
-    @objc private func addArchive() { PublishingMenu.addArchive() }
-    @objc private func showInbox() { PublishingMenu.showInbox() }
-    @objc private func showRecords() { PublishingMenu.showRecords() }
+    @objc private func publishCommand(_ item:NSMenuItem) {
+        (item.representedObject as? PublishingMenu.Item)?.run()
+    }
     @objc func resetPosition() {
         positions.removeObject(forKey:positionKey)
         size()
@@ -265,7 +266,7 @@ MainActor.assumeIsolated {
     case "--prepare-publish":
         ApxelPrepare.run(Array(args.dropFirst()))
         return
-    case "--schedule", "--revise-title", "--authorize":
+    case "--schedule", "--publish-now", "--check-publish-now", "--revise-title", "--authorize":
         ApxelPublisher.run(args)
         return
     default: break

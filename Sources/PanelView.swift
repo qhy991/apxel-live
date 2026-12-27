@@ -217,9 +217,9 @@ struct PanelView: View {
                  color: desk.speak ? Ink.mint : Ink.muted) { desk.speak.toggle() }
             Menu {
                 Menu("小红书发布", systemImage: "paperplane") {
-                    Button("投递 ZIP 自动排期…", systemImage: "calendar.badge.plus", action: PublishingMenu.addArchive)
-                    Button("打开待发布文件夹", systemImage: "folder", action: PublishingMenu.showInbox)
-                    Button("查看投递记录", systemImage: "doc.text", action: PublishingMenu.showRecords)
+                    ForEach(PublishingMenu.items, id: \.title) { entry in
+                        Button(entry.title, systemImage: entry.icon, action: entry.run)
+                    }
                 }
                 Divider()
                 if !desk.computerMode {
