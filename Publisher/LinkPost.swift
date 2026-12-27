@@ -184,9 +184,16 @@ struct LinkPreview {
             try JSONEncoder().encode(request).write(to: folder.appendingPathComponent("request.json"), options: .withoutOverwriting)
         }
         if !fm.fileExists(atPath: archive.path) {
-            progress("正在打开 Gemini…")
+            progress("正在检查辅助功能和下载文件夹权限…")
             try ApxelPublisher.authorize()
             try Task.checkCancellation()
+            do {
+                _ = try fm.contentsOfDirectory(atPath: URL.downloadsDirectory.path)
+            } catch {
+                throw DeskError("无法读取「下载」文件夹。请在系统设置的「隐私与安全性 → 文件与文件夹」中允许当前应用访问下载文件夹。")
+            }
+            try Task.checkCancellation()
+            progress("正在打开 Gemini…")
             let session = try GeminiSession(request, folder: folder, resume: resume)
             let file = try await session.receive(resume: resume, progress: progress)
             try Task.checkCancellation()
