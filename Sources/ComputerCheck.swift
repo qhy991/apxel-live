@@ -38,6 +38,25 @@ extension DeskApp {
               Voice.isStop("停一下！"), ComputerAction.direct("按下 Command+F") == .key("cmd+f"),
               ComputerAction.direct("向下滚动一页") == .key("pagedown"),
               ComputerAction.direct("按下 Command+Q") == nil else { throw DeskError("动作协议或打断词错误") }
+        let button = ComputerControl(title:"显示选项",role:"AXButton",canPressByName:true)
+        let other = ComputerControl(title:"显示选项卡",role:"AXButton",canPressByName:true)
+        let disabled = ComputerControl(title:button.title,role:"AXButton",canPressByName:false)
+        let conflict = ComputerControl(title:button.title,role:"AXLink",canPressByName:true)
+        let click = "点击「显示选项」"
+        guard try ComputerAction.namedClick(click,in:[other,button],complete:true) == .click(.id(2)),
+              try ComputerAction.namedClick("点击显示选项",in:[button],complete:true) == .click(.id(1)),
+              try ComputerAction.namedClick(click,in:[other],complete:true) == nil,
+              try ComputerAction.namedClick(click + "，再点击「选择蓝色」",in:[button],complete:true) == nil,
+              try ComputerAction.namedClick(click + "，直到看到「请选择」",in:[button],complete:true) == nil,
+              try ComputerAction.namedClick("按下 Command+F",in:[button],complete:true) == nil else {
+            throw DeskError("按钮名称或单步目标识别错误")
+        }
+        for (controls,complete) in [([button,button],true),([button,disabled],true),([disabled],true),
+                                    ([button,conflict],true),([conflict],true),([button],false)] {
+            do { _ = try ComputerAction.namedClick(click,in:controls,complete:complete) }
+            catch is DeskError { continue }
+            throw DeskError("未阻止重名、不可用或类型冲突的控件")
+        }
         let publish = ["立即发布最新一篇", "请把下载目录下最新的一篇博客立即发布到小红书。", "现在把最新的1篇笔记发送到小红书"]
         let ignore = ["不要立即发布最新一篇", "明天发布最新一篇", "如何立即发布最新一篇？", "立即发布最新一篇到微博", "打开小红书"]
         guard publish.allSatisfy(Intent.requestsLatestPost), !ignore.contains(where: Intent.requestsLatestPost) else {

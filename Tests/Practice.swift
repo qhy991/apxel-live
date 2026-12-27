@@ -3,6 +3,8 @@ import AppKit
 struct ComputerView {
     let windowTitle: String
     let labels: [String]
+    let controls: [ComputerControl]
+    let controlsComplete = true
     let jpeg: Data
 }
 
@@ -19,7 +21,8 @@ struct ComputerView {
         view.cacheDisplay(in:view.bounds,to:bitmap)
         let frame = bitmap.representation(using:.jpeg,properties:[.compressionFactor:0.86])!
         let labels = view is Pad ? [] : buttons.map { "按钮 " + $0.title } + ["文本 " + lab.status.stringValue]
-        return ComputerView(windowTitle:lab.window.title,labels:labels,jpeg:frame)
+        let controls = buttons.map { ComputerControl(title:$0.title,role:"AXButton",canPressByName:$0.isEnabled) }
+        return ComputerView(windowTitle:lab.window.title,labels:labels,controls:controls,jpeg:frame)
     }
 
     func agentNeedsReview(_ action:ComputerAction,in view:ComputerView) throws -> Bool {
@@ -28,10 +31,15 @@ struct ComputerView {
         throw DeskError("练习只支持点击")
     }
 
-    func agentPerform(_ action:ComputerAction,in view:ComputerView,confirmed:Bool) async throws -> String? {
+    func agentPerform(_ action:ComputerAction,in view:ComputerView,confirmed:Bool,requireUniqueButton:Bool) async throws -> String? {
         actions += 1
         switch action {
         case .click(.id(let i)) where i <= buttons.count:
+            if requireUniqueButton {
+                let title = view.controls[i-1].title
+                guard buttons[i-1].isEnabled, buttons[i-1].title == title,
+                      buttons.filter({ $0.title == title }).count == 1 else { throw ComputerStale() }
+            }
             buttons[i-1].performClick(nil)
         case .click(let target) where confirmed:
             let pad = lab.window.contentView!
@@ -56,9 +64,13 @@ struct ComputerView {
         Task { @MainActor in
             let brain = Inference()
             do {
-                try await checkGrounding()
-                try await exercise(brain,pad:false)
-                try await exercise(brain,pad:true)
+                try await checkButton(brain,interrupt:false)
+                try await checkButton(brain,interrupt:true)
+                if !CommandLine.arguments.contains("--buttons-only") {
+                    try await checkGrounding()
+                    try await exercise(brain,pad:false)
+                    try await exercise(brain,pad:true)
+                }
                 brain.cancel()
                 print("PASS in-process AppKit")
                 exit(0)
@@ -69,6 +81,46 @@ struct ComputerView {
             }
         }
         app.run()
+    }
+
+    @MainActor static func checkButton(_ brain: Inference, interrupt: Bool) async throws {
+        let desktop = Desktop()
+        desktop.lab.configure(pad:false)
+        let agent = ComputerAgent(desktop:desktop,brain:brain)
+        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else { throw DeskError("需要本机桌面会话") }
+        var reviews = 0
+        var result: String?
+        agent.event = { event in
+            switch event {
+            case .review: reviews += 1
+            case .status(_,let text) where text.contains("MiniCPM-o"):
+                agent.pause()
+                result = "意外进入模型规划"
+            case .finished: result = "ok"
+            case .failed(let error), .question(let error): result = error
+            default: break
+            }
+        }
+        defer { agent.event = nil; agent.clear() }
+        agent.start(interrupt ? "点击显示选项" : "点击「显示选项」",pid:pid)
+        guard reviews == 1, desktop.actions == 0, desktop.lab.blue.isHidden else { throw DeskError("未先预览按钮任务") }
+        agent.confirm()
+        if interrupt {
+            for _ in 0..<100 where result == nil && desktop.actions == 0 { try await Task.sleep(for:.milliseconds(10)) }
+            guard result == nil, !desktop.lab.blue.isHidden else { throw DeskError(result ?? "未能在点击后暂停") }
+            agent.pause()
+            agent.resume(pid:pid)
+            agent.confirm()
+            guard !agent.active, !agent.resumable, reviews == 1, desktop.actions == 1 else {
+                throw DeskError("暂停后重复执行了未核对的按钮操作")
+            }
+            print("verified interruption before readback, no replay")
+            return
+        }
+        for _ in 0..<100 where result == nil { try await Task.sleep(for:.milliseconds(50)) }
+        guard result == "ok", reviews == 1, desktop.actions == 1, !desktop.lab.blue.isHidden,
+              desktop.lab.status.stringValue == "请选择" else { throw DeskError(result ?? "单步按钮任务未完成") }
+        print("verified named button, one approval, one action, visible 选择蓝色, zero planning")
     }
 
     @MainActor static func checkGrounding() async throws {

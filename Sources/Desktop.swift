@@ -5,6 +5,7 @@ import ScreenCaptureKit
 struct DeskSnapshot {
     let title: String
     let items: [DeskItem]
+    let complete: Bool
 
     func sameWindow(as previous: DeskSnapshot) -> Bool {
         guard let a = items.first?.window, let b = previous.items.first?.window else { return false }
@@ -37,6 +38,7 @@ struct DeskItem {
     var canWrite: Bool { writeAttribute != nil }
     let rect: CGRect?
     let restriction: String?
+    fileprivate let canPressByName: Bool
     fileprivate let window: DeskWindow
     fileprivate let node: AXUIElement
     fileprivate let identifier: String
@@ -69,7 +71,7 @@ private extension AXUIElement {
         return Dictionary(uniqueKeysWithValues: zip(keys, results))
     }
 
-    func children(role: String, limit: Int) -> [AXUIElement] {
+    func children(role: String, limit: Int) -> [AXUIElement]? {
         // Layout groups can expose an incomplete AXVisibleChildren projection.
         let structural = role == "AXWindow" || role == "AXGroup" || role == "AXSplitGroup"
         let keys = structural ? [kAXChildrenAttribute, kAXVisibleChildrenAttribute]
@@ -77,8 +79,8 @@ private extension AXUIElement {
         for name in keys {
             var result: CFArray?
             let status = AXUIElementCopyAttributeValues(self, name as CFString, 0, limit, &result)
-            if status == .success { return result as? [AXUIElement] ?? [] }
-            if status != .attributeUnsupported && status != .noValue && status != .notImplemented { break }
+            if status == .success { return result as? [AXUIElement] }
+            if status != .attributeUnsupported && status != .noValue && status != .notImplemented { return nil }
         }
         return []
     }
@@ -206,15 +208,17 @@ private extension Dictionary where Key == String, Value == AnyObject {
         var items = [DeskItem]()
         var queue = [(window.node, window.bounds, false)]
         var index = 0
+        var complete = true
         while index < queue.count && items.count < 90 && ProcessInfo.processInfo.systemUptime < deadline {
             let (node, bounds, web) = queue[index]
             index += 1
             let data = node.read(["AXRole", "AXSubrole", "AXIdentifier", "AXTitle", "AXDescription", "AXPlaceholderValue",
                                   "AXHidden", "AXProtectedContent", "AXPosition", "AXSize", "AXEnabled", "AXFocused"])
             let role = data.text("AXRole")
+            guard !role.isEmpty else { complete = false; continue }
             let label = [data.text("AXTitle"), data.text("AXDescription"), data.text("AXPlaceholderValue")]
             let identity = (label + [data.text("AXIdentifier"), data.text("AXSubrole")]).joined(separator: " ").lowercased()
-            guard !role.isEmpty, !role.hasPrefix("AXMenu"), role != "AXSheet",
+            guard !role.hasPrefix("AXMenu"), role != "AXSheet",
                   data["AXHidden"] as? Bool != true, data["AXProtectedContent"] as? Bool != true,
                   !identity.contains("secure"), !Self.sensitive.contains(where: identity.contains) else { continue }
             let rect = data.frame?.intersection(bounds)
@@ -252,8 +256,11 @@ private extension Dictionary where Key == String, Value == AnyObject {
                     }
                 }
                 if !caption.isEmpty {
-                    let item = DeskItem(title: String(caption.prefix(160)), role: role,
-                        canPress: button && restriction == nil && node.pressable, rect: rect, restriction: restriction,
+                    let title = String(caption.prefix(160))
+                    let canPress = button && restriction == nil && node.pressable
+                    let item = DeskItem(title: title, role: role,
+                        canPress: canPress, rect: rect, restriction: restriction,
+                        canPressByName: canPress && title == label[0] && data["AXEnabled"] as? Bool == true,
                         window: window, node: node, identifier: data.text("AXIdentifier"), value: value,
                         focusedSearch: search && data["AXFocused"] as? Bool == true, computer:computer,
                         selection: selection, writeAttribute: write)
@@ -261,12 +268,17 @@ private extension Dictionary where Key == String, Value == AnyObject {
                     else { items.append(item) }
                 }
             }
-            if !button && !editable && role != "AXStaticText" && queue.count < 240 {
-                let children = node.children(role: role, limit: min(80, 240 - queue.count))
-                queue += children.map { ($0, rect ?? bounds, inWeb) }
+            if !button && !editable && role != "AXStaticText" {
+                let limit = min(80, 240 - queue.count)
+                guard limit > 0, let children = node.children(role:role,limit:limit + 1) else {
+                    complete = false
+                    continue
+                }
+                if children.count > limit { complete = false }
+                queue += children.prefix(limit).map { ($0, rect ?? bounds, inWeb) }
             }
         }
-        return DeskSnapshot(title: window.title, items: items)
+        return DeskSnapshot(title:window.title,items:items,complete:complete && index == queue.count)
     }
 
     private func resolve(_ original: DeskItem) throws -> (DeskSnapshot, DeskItem) {
@@ -284,7 +296,7 @@ private extension Dictionary where Key == String, Value == AnyObject {
         return (snapshot, live)
     }
 
-    func perform(_ element: DeskItem, text: String? = nil) async throws -> String? {
+    func perform(_ element: DeskItem, text: String? = nil, requireUniqueButton: Bool = false) async throws -> String? {
         func validate(_ target: DeskItem) throws {
             if let reason = target.restriction { throw ControlError(reason) }
             if let text {
@@ -323,6 +335,12 @@ private extension Dictionary where Key == String, Value == AnyObject {
             result = live.node.dispatch { AXUIElementSetAttributeValue(live.node, write as CFString, text as CFString) }
         } else {
             guard text == nil && live.canPress else { throw ControlError("控件不可用。") }
+            if requireUniqueButton {
+                guard before.complete, live.canPressByName, live.role == "AXButton",
+                      before.items.filter({ $0.title == live.title }).count == 1 else {
+                    throw ControlError("无法再次确认按钮名称唯一，已停止。")
+                }
+            }
             try Task.checkCancellation()
             result = live.node.dispatch { AXUIElementPerformAction(live.node, kAXPressAction as CFString) }
         }
@@ -414,6 +432,10 @@ struct ComputerView {
     let pid: pid_t
     let jpeg: Data
     let labels: [String]
+    let controlsComplete: Bool
+    var controls: [ComputerControl] {
+        items.map { ComputerControl(title:$0.title,role:$0.role,canPressByName:$0.canPressByName) }
+    }
     var windowTitle: String { window.title }
     var bounds: CGRect { window.bounds }
     fileprivate let window: DeskWindow
@@ -519,10 +541,11 @@ extension Desktop {
         guard let jpeg = NSBitmapImageRep(cgImage:image).representation(using:.jpeg,properties:[.compressionFactor:0.86])
         else { throw DeskError("无法准备目标窗口画面。") }
         let focused = try focus(pid)
-        let items = snapshot(w,computer:true).items
+        let snapshot = snapshot(w,computer:true)
+        let items = snapshot.items
         try current(w)
         return ComputerView(pid:pid,jpeg:jpeg,labels:items.map { $0.label(focus:focused) },
-                            window:w,windowID:screen.windowID,items:items,focused:focused,image:image)
+                            controlsComplete:snapshot.complete,window:w,windowID:screen.windowID,items:items,focused:focused,image:image)
     }
 
     func agentNeedsReview(_ action:ComputerAction, in view:ComputerView) throws -> Bool {
@@ -560,11 +583,11 @@ extension Desktop {
         throw ComputerStale()
     }
 
-    func agentPerform(_ action:ComputerAction, in view:ComputerView, confirmed:Bool) async throws -> String? {
+    func agentPerform(_ action:ComputerAction, in view:ComputerView, confirmed:Bool, requireUniqueButton:Bool = false) async throws -> String? {
         guard try !agentNeedsReview(action,in:view) || confirmed else { throw DeskError("请先核对本次操作。") }
         try current(view.window)
         if case .click(let target) = action, let item = try view.control(target), item.canPress {
-            return try await perform(item)
+            return try await perform(item,requireUniqueButton:requireUniqueButton)
         }
         switch action {
         case .key, .type:
