@@ -182,7 +182,10 @@ def immediate(path, confirmation):
     day = available[1]
     token = hashlib.sha256(f"{day}\0{account}\0{source}".encode()).hexdigest()
     if not confirmation:
-        print(day, token)
+        if os.environ.get("APXEL_MENU_PROGRESS") == "1":
+            print(day, token, source)
+        else:
+            print(day, token)
         return
     if confirmation != [day, token]:
         raise ValueError("日期、账号或 ZIP 内容已变化，请重新确认。")

@@ -81,6 +81,8 @@ with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=str(Path(
     agent.write_bytes(plistlib.dumps(config))
     confirmed_day, token = cli(check).split()
     assert confirmed_day == day and len(token) == 64
+    with patch.dict(os.environ, APXEL_MENU_PROGRESS="1"):
+        assert cli(check).split() == [day, token, digest]
     publish = ["--publish-now", str(src), day, token]
     assert not record.exists() and not job.exists()
     agent.write_bytes(plistlib.dumps(dict(config, ProgramArguments=config["ProgramArguments"][:-1] + ["SecondFixture"])))

@@ -43,23 +43,32 @@ enum PublishingMenu {
         guard canPublish else { return }
         do {
             try preview?.verify()
-            let arguments: [String]
+            let result: String
             if request == .schedule {
-                arguments = ["--add", archive.path]
+                progress("投递中…")
+                result = try await inbox(["--add", archive.path])
             } else {
                 (NSApp.delegate as? DeskApp)?.state.releasePublisherModel()
                 progress("检查中…")
-                let result = try await inbox(["--check-now", archive.path])
+                let check = try await inbox(["--check-now", archive.path])
                 progress("")
-                guard let match = result.wholeMatch(of: #/([0-9]{4}-[0-9]{2}-[0-9]{2}) ([0-9a-f]{64})/#) else {
+                guard let match = check.wholeMatch(of: #/([0-9]{4}-[0-9]{2}-[0-9]{2}) ([0-9a-f]{64}) ([0-9a-f]{64})/#) else {
                     throw DeskError("无法核对发布日期和文件内容，尚未提交。")
                 }
                 guard confirm(archive.lastPathComponent, request, preview: preview) else { return }
                 try preview?.verify()
-                arguments = ["--publish-now", archive.path, String(match.1), String(match.2)]
+                let monitor = PublishingProgress(source: String(match.3))
+                let updates = Task {
+                    while !Task.isCancelled {
+                        let label = await monitor.label()
+                        try Task.checkCancellation()
+                        progress(label)
+                        try await Task.sleep(for: .seconds(1))
+                    }
+                }
+                defer { updates.cancel() }
+                result = try await inbox(["--publish-now", archive.path, String(match.1), String(match.2)])
             }
-            progress(request == .schedule ? "投递中…" : "发布中…")
-            let result = try await inbox(arguments)
             progress("")
             if request == .schedule {
                 notify("已加入待发布队列", "「\(archive.lastPathComponent)」已投递。请在「投递记录」中查看小红书是否接受排期。")
@@ -324,6 +333,9 @@ enum PublishingMenu {
         let command = Process()
         command.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
         command.arguments = ["-I", script.path] + arguments
+        if arguments.first == "--check-now" {
+            command.environment = ProcessInfo.processInfo.environment.merging(["APXEL_MENU_PROGRESS": "1"]) { _, value in value }
+        }
         let output = Pipe()
         command.standardError = output
         command.standardOutput = output
