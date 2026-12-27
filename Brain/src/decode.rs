@@ -1,4 +1,4 @@
-use crate::weights::{Linear, Weights, VOCAB};
+use crate::weights::{Layer, Linear, Weights, VOCAB};
 use apxinf_core::{Error, Result};
 use apxinf_mlx::{greedy_token_arrays, Array, Compiled, MlxDType, Stream};
 
@@ -87,18 +87,22 @@ impl Decoder {
         let (visual, suffix) = embeddings.split_at(prefix * HIDDEN);
         let hit = self.prefix.as_ref().is_some_and(|p| p.matches(visual));
         self.reset(hit);
+        let mut fresh_prefix = None;
         if let Some(saved) = &self.prefix {
             self.cache.clone_from(&saved.cache);
+        } else if prefix > 0 && self.weights.streaming() {
+            fresh_prefix = Some(visual);
         } else if prefix > 0 {
             let input = Array::from_f32(&self.stream, &[prefix, HIDDEN], visual)?;
-            self.transform(input, 0)?;
+            self.transform(input, 0, None)?;
             self.prefix = Some(VisualPrefix {
                 embeddings: visual.to_vec(),
                 cache: self.cache.clone(),
             });
         }
         let input = Array::from_f32(&self.stream, &[rows - prefix, HIDDEN], suffix)?;
-        let token = self.forward(input, prefix)?;
+        let output = self.transform(input, prefix, fresh_prefix)?;
+        let token = self.predict(output)?;
         Ok((token, if hit { prefix } else { 0 }))
     }
 
@@ -113,15 +117,33 @@ impl Decoder {
             return Err(Error::Contract("MiniCPM-o context full"));
         }
         let input = self.lookup(&[id as i32])?.cast(MlxDType::F32)?;
-        self.forward(input, pos)
+        let output = self.transform(input, pos, None)?;
+        self.predict(output)
     }
 
-    fn transform(&mut self, mut x: Array, pos: usize) -> Result<Array> {
-        let rows = x.shape()[0];
+    fn transform(
+        &mut self,
+        mut x: Array,
+        pos: usize,
+        fresh_prefix: Option<&[f32]>,
+    ) -> Result<Array> {
         let offset = Array::from_i32(&self.stream, &[1], &[pos as i32])?;
         let mut pending = Vec::with_capacity(self.weights.layer_count());
         let streaming = self.weights.streaming();
-        self.weights.for_each_layer(|i, layer| {
+        let mut visual = if let Some(rows) = fresh_prefix {
+            Some((
+                Array::from_f32(&self.stream, &[pos, HIDDEN], rows)?,
+                Array::from_i32(&self.stream, &[1], &[0])?,
+                VisualPrefix {
+                    embeddings: rows.to_vec(),
+                    cache: Vec::with_capacity(self.weights.layer_count()),
+                },
+            ))
+        } else {
+            None
+        };
+        let step = |layer: &Layer, x: &mut Array, rope: &Array, prev: Option<&Kv>| -> Result<Kv> {
+            let rows = x.shape()[0];
             // Keep the residual stream in FP32 while the quantized GEMMs consume FP16.
             let n = x
                 .fast_rms_norm(&layer.input_norm, EPS)?
@@ -131,7 +153,7 @@ impl Decoder {
                     .reshape(&[1, rows, heads, HEAD_DIM])?
                     .fast_rms_norm(norm, EPS)?
                     .transpose(&[0, 2, 1, 3])?
-                    .rope(&offset, HEAD_DIM, false, 1_000_000.0, 1.0)
+                    .rope(rope, HEAD_DIM, false, 1_000_000.0, 1.0)
             };
             let q = rotated(&layer.q, &layer.q_norm, QUERY_HEADS)?;
             let k = rotated(&layer.k, &layer.k_norm, KV_HEADS)?;
@@ -140,7 +162,7 @@ impl Decoder {
                 .project(&n)?
                 .reshape(&[1, rows, KV_HEADS, HEAD_DIM])?
                 .transpose(&[0, 2, 1, 3])?;
-            let (keys, values) = match self.cache.get(i) {
+            let (keys, values) = match prev {
                 Some(prev) => (
                     Array::concat(&[&prev.keys, &k], 2)?,
                     Array::concat(&[&prev.values, &v], 2)?,
@@ -157,7 +179,7 @@ impl Decoder {
                 )?
                 .transpose(&[0, 2, 1, 3])?
                 .reshape(&[rows, HIDDEN])?;
-            x = x.add(&layer.o.project(&attended)?)?;
+            *x = x.add(&layer.o.project(&attended)?)?;
             let n = x
                 .fast_rms_norm(&layer.post_norm, EPS)?
                 .cast(MlxDType::F16)?;
@@ -165,22 +187,40 @@ impl Decoder {
                 .swiglu
                 .call(&[layer.gate.project(&n)?, layer.up.project(&n)?])?
                 .remove(0);
-            x = x.add(&layer.down.project(&activated)?)?;
+            *x = x.add(&layer.down.project(&activated)?)?;
             // A lazy residual or KV array would keep this block's weights alive.
             if streaming {
                 self.stream
                     .eval(&[x.clone(), keys.clone(), values.clone()])?;
             }
-            pending.push(Kv { keys, values });
+            Ok(Kv { keys, values })
+        };
+        self.weights.for_each_layer(|i, layer| {
+            // The suffix only needs this layer's prefix KV. Keep the two
+            // attention calls separate while sharing one read of the weights.
+            let previous = if let Some((input, zero, prefix)) = &mut visual {
+                prefix.cache.push(step(layer, input, zero, None)?);
+                prefix.cache.last()
+            } else {
+                self.cache.get(i)
+            };
+            pending.push(step(layer, &mut x, &offset, previous)?);
             Ok(())
         })?;
 
+        if let Some((_, _, prefix)) = visual {
+            self.prefix = Some(prefix);
+            eprintln!(
+                "mlx-stream-prefill prefix={} suffix={} passes=1",
+                pos,
+                x.shape()[0]
+            );
+        }
         self.cache = pending;
         Ok(x)
     }
 
-    fn forward(&mut self, x: Array, pos: usize) -> Result<u32> {
-        let x = self.transform(x, pos)?;
+    fn predict(&mut self, x: Array) -> Result<u32> {
         let rows = x.shape()[0];
         // Only the last position predicts the next token. Never allocate T x vocabulary.
         let last = x
