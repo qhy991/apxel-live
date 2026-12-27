@@ -263,6 +263,9 @@ signal(SIGPIPE, SIG_IGN)
 MainActor.assumeIsolated {
     let args = Array(CommandLine.arguments.dropFirst())
     switch args.first {
+    case "--preview-zip":
+        Task { @MainActor in await LinkPost.command(args) }
+        dispatchMain()
     case "--preview-link", "--resume-link":
         let application = NSApplication.shared
         application.setActivationPolicy(.accessory)

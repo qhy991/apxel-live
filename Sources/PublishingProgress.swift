@@ -5,7 +5,7 @@ struct PublishingProgress {
         let sourceDigest, state: String
     }
 
-    private let source: String
+    private let source: String?
     private let job: URL
     private let started = Date()
     private let clock = ContinuousClock.now
@@ -13,6 +13,22 @@ struct PublishingProgress {
     init(source: String, home: URL = FileManager.default.homeDirectoryForCurrentUser) {
         self.source = source
         job = home.appendingPathComponent("Library/Application Support/Apxel Publisher/Jobs/job." + source)
+    }
+
+    init(preview: URL) {
+        source = nil
+        job = preview
+    }
+
+    @MainActor func track(_ show: @escaping @MainActor (String) -> Void) -> Task<Void, Error> {
+        Task {
+            while !Task.isCancelled {
+                let text = await label()
+                try Task.checkCancellation()
+                show(text)
+                try await Task.sleep(for: .seconds(1))
+            }
+        }
     }
 
     func label() async -> String {
@@ -26,6 +42,7 @@ struct PublishingProgress {
         if !files.fileExists(atPath: job.appendingPathComponent("draft.json").path) { return "本机拟题" }
         if !files.fileExists(atPath: job.appendingPathComponent("infra.json").path) { return "本机分类" }
 
+        guard let source else { return "核对预览" }
         let url = job.appendingPathComponent("receipt.json")
         guard let info = try? url.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey]),
               info.isRegularFile == true, let written = info.contentModificationDate, written >= started,

@@ -42,7 +42,7 @@ struct LinkPreview {
     let folder: URL
     let archive: URL
     let draft: Draft
-    private let pin: String
+    fileprivate let pin: String
 
     init(folder: URL, archive: URL) throws {
         self.folder = folder
@@ -63,6 +63,15 @@ struct LinkPreview {
 }
 
 @MainActor enum LinkPost {
+    struct ZIPPreview: Encodable {
+        let title, body: String
+        let images, topics: Int
+        let infra: Bool
+        let elapsedSeconds: Double
+
+        private enum CodingKeys: CodingKey { case title, images, topics, infra, elapsedSeconds }
+    }
+
     enum Source {
         case generate(LinkRequest)
         case resume(UUID)
@@ -103,6 +112,12 @@ struct LinkPreview {
 
     static func command(_ args: [String]) async {
         do {
+            if args.first == "--preview-zip" {
+                guard args.count == 2, !args[1].isEmpty else { throw DeskError("用法：ApxelDesk --preview-zip <ZIP 路径>") }
+                let result = try await previewZIP(URL(fileURLWithPath: args[1]))
+                FileHandle.standardOutput.write(try JSONEncoder().encode(result) + Data([10]))
+                exit(0)
+            }
             let source: Source
             if args.first == "--resume-link", args.count == 2, let id = UUID(uuidString: args[1]) {
                 source = .resume(id)
@@ -155,7 +170,26 @@ struct LinkPreview {
         return preview
     }
 
-    nonisolated private static func prepare(_ folder: URL, _ archive: URL) throws -> LinkPreview {
+    static func previewZIP(_ archive: URL, progress: (@MainActor (String) -> Void)? = nil) async throws -> ZIPPreview {
+        let start = ProcessInfo.processInfo.systemUptime
+        let files = FileManager.default
+        let parent = files.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try files.createDirectory(at: parent, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? files.removeItem(at: parent) }
+        let folder = parent.appendingPathComponent("preview", isDirectory: true)
+        let updates = progress.map { PublishingProgress(preview: folder).track($0) }
+        defer { updates?.cancel() }
+        return try await Task.detached(priority: .userInitiated) {
+            let preview = try prepare(folder, archive, classify: true)
+            let draft = preview.draft
+            let job = PublishJob(folder: folder, draft: draft, fingerprint: preview.pin, account: "Preview")
+            guard let decision = try InfraDecision.load(for: job) else { throw DeskError("未取得本机分类结果。") }
+            return ZIPPreview(title: draft.title, body: draft.body, images: draft.images.count, topics: draft.topics.count,
+                              infra: decision.infra, elapsedSeconds: ProcessInfo.processInfo.systemUptime - start)
+        }.value
+    }
+
+    nonisolated private static func prepare(_ folder: URL, _ archive: URL, classify: Bool = false) throws -> LinkPreview {
         guard let tool = Bundle.main.url(forResource: "prepare", withExtension: "py"),
               let app = Bundle.main.executableURL else { throw DeskError("未找到本机草稿检查工具。") }
         func run(_ program: URL, _ arguments: [String]) throws {
@@ -175,7 +209,7 @@ struct LinkPreview {
         if !FileManager.default.fileExists(atPath: folder.appendingPathComponent("input.json").path) {
             try run(URL(fileURLWithPath: "/usr/bin/python3"), ["-I", tool.path, archive.path, folder.path])
         }
-        try run(app, ["--prepare-publish", folder.path, "Preview"])
+        try run(app, ["--prepare-publish", folder.path, "Preview"] + (classify ? ["--classify"] : []))
         return try LinkPreview(folder: folder, archive: archive)
     }
 }

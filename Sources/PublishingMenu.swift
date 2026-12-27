@@ -11,6 +11,7 @@ enum PublishingMenu {
     }
     static let canPublish = Bundle.main.bundleIdentifier == "com.apxel.Desk.Live"
     static let items = [
+        Item(title: "本机预览 ZIP…", icon: "doc.text.magnifyingglass", run: previewZIP),
         Item(title: "链接生成小红书…", icon: "link", run: generate),
         Item(title: "恢复链接预览…", icon: "arrow.clockwise", run: resumePreview),
         Item(title: "停止链接生成", icon: "stop.circle", run: cancelGeneration)
@@ -57,15 +58,7 @@ enum PublishingMenu {
                 }
                 guard confirm(archive.lastPathComponent, request, preview: preview) else { return }
                 try preview?.verify()
-                let monitor = PublishingProgress(source: String(match.3))
-                let updates = Task {
-                    while !Task.isCancelled {
-                        let label = await monitor.label()
-                        try Task.checkCancellation()
-                        progress(label)
-                        try await Task.sleep(for: .seconds(1))
-                    }
-                }
+                let updates = PublishingProgress(source: String(match.3)).track(progress)
                 defer { updates.cancel() }
                 result = try await inbox(["--publish-now", archive.path, String(match.1), String(match.2)])
             }
@@ -233,18 +226,43 @@ enum PublishingMenu {
         }
     }
 
+    private static func previewZIP() {
+        guard !busy else { NSSound.beep(); return }
+        busy = true
+        Task {
+            defer { busy = false }
+            guard let archive = chooseZIP("在本机检查图文、拟题和分类，不会投递或发布。", prompt: "预览") else { return }
+            (NSApp.delegate as? DeskApp)?.state.releasePublisherModel()
+            do {
+                let result = try await LinkPost.previewZIP(archive, progress: progress)
+                progress("")
+                let group = result.infra ? "AI Infra，发布时会关联 \(Appointment.group) 群聊" : "其他主题，发布时不关联群聊"
+                NSApp.activate()
+                let preview = NSAlert()
+                preview.messageText = result.title
+                preview.informativeText = "\(result.images) 张图 · 本机预览用时 \(Int(result.elapsedSeconds)) 秒 · 未投递或发布\n\(group)"
+                preview.accessoryView = bodyView(result.body)
+                preview.addButton(withTitle: "完成")
+                preview.runModal()
+            } catch {
+                progress("")
+                notify("本机预览未完成", error.localizedDescription)
+            }
+        }
+    }
+
     private static func showPreview(_ result: LinkPreview) {
         NSApp.activate()
         let preview = NSAlert()
         preview.messageText = result.draft.title
         preview.informativeText = "共 \(result.draft.images.count) 张图，已保存在本机，本次仅预览。"
-        preview.accessoryView = bodyView(result.draft)
+        preview.accessoryView = bodyView(result.draft.body)
         preview.addButton(withTitle: "完成")
         preview.addButton(withTitle: "打开图文文件夹")
         if preview.runModal() == .alertSecondButtonReturn { open(result.folder) }
     }
 
-    private static func bodyView(_ draft: Draft) -> NSScrollView {
+    private static func bodyView(_ body: String) -> NSScrollView {
         let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 390, height: 230))
         scroll.hasVerticalScroller = true
         scroll.borderType = .bezelBorder
@@ -254,7 +272,7 @@ enum PublishingMenu {
         text.textContainerInset = NSSize(width: 8, height: 8)
         text.textContainer?.widthTracksTextView = true
         text.font = .systemFont(ofSize: 14)
-        text.string = draft.body
+        text.string = body
         scroll.documentView = text
         return scroll
     }
@@ -295,12 +313,16 @@ enum PublishingMenu {
             if let archive { return archive }
             message = "无法在「下载」中确定最新的 *_cards.zip，请手动选择要立即发布的 ZIP。"
         }
+        return chooseZIP(message, prompt: "下一步")
+    }
+
+    private static func chooseZIP(_ message: String, prompt: String) -> URL? {
         NSApp.activate()
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.zip]
         panel.allowsMultipleSelection = false
         panel.message = message
-        panel.prompt = "下一步"
+        panel.prompt = prompt
         return panel.runModal() == .OK ? panel.url : nil
     }
 
@@ -319,7 +341,7 @@ enum PublishingMenu {
         if !scheduled { confirmation.informativeText += "\n\n提交期间请保持 Chrome 在前台。" }
         if let preview {
             confirmation.informativeText += "\n\n\(preview.draft.title) · \(preview.draft.images.count) 张图"
-            confirmation.accessoryView = bodyView(preview.draft)
+            confirmation.accessoryView = bodyView(preview.draft.body)
         }
         confirmation.addButton(withTitle: "取消")
         confirmation.addButton(withTitle: scheduled ? "投递并自动排期" : "立即公开发布")
