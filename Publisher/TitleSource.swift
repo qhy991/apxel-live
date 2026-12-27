@@ -45,7 +45,7 @@ struct TitleSource {
             var title = quoted && text.count > 1 ? String(text.dropFirst().dropLast()) : text
             title = title.replacing(#/[，,]?(?:真够狠|真是绝了|太离谱了|这操作真敢想)[！!]?$/#, with: "")
             if title.hasSuffix("？") || title.hasSuffix("?") {
-                title = title.replacing(#/能(?:干翻|吊打|碾压|暴打)/#, with: "能超过")
+                title = title.replacing(#/能(?:干翻|干掉|吊打|碾压|暴打)/#, with: "能超过")
             }
             return accepts(title) ? title : nil
         }
@@ -65,7 +65,7 @@ struct TitleSource {
         guard Self.wellFormed(text), text.count >= 6, text.contains(#/\p{Han}{2}/#),
               text.firstMatch(of: #/(研究|综述|研究进展|深度解析|全面解读|技术分析)[。！？!?]*$/#) == nil,
               !text.unicodeScalars.contains(where: { $0.properties.isEmojiPresentation || $0.value == 0xfe0f }),
-              text.firstMatch(of: #/必看|必收藏|一文看懂|太强了|绝绝子|不看后悔|颠覆认知|你敢信|反杀|干翻|神话|暴打|逆天|刷爆|这波操作|太离谱|还猛|关键拼图|比你想象|[！!]/#) == nil,
+              text.firstMatch(of: #/必看|必收藏|一文看懂|太强了|绝绝子|不看后悔|颠覆认知|你敢信|反杀|干翻|干掉|神话|暴打|逆天|刷爆|这波操作|太离谱|还猛|关键拼图|比你想象|[！!]/#) == nil,
               Self.numbers(text).isSubset(of: figures) else { return false }
         for claim in text.matches(of: #/亲测|实测|我.*?(?:试|测|跑|复现|用)[过了]?|难防|防不住|挡不住|装作|假装/#) {
             if !material.contains(claim.output) { return false }

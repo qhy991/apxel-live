@@ -125,7 +125,7 @@ final class PublisherBrain {
         FileHandle.standardError.write(try JSONSerialization.data(withJSONObject: fields) + Data([10]))
     }
 
-    func choose(goal: String, options: [String]) throws -> String {
+    private func choose(goal: String, options: [String]) throws -> String {
         guard !goal.isEmpty, Set(options).count == options.count,
               options.allSatisfy({ !$0.isEmpty && $0.rangeOfCharacter(from: .newlines) == nil }) else {
             throw DeskError("操作目标或候选项无效。")
