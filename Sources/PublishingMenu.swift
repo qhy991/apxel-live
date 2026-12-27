@@ -9,7 +9,7 @@ enum PublishingMenu {
         let icon: String
         let run: @MainActor () -> Void
     }
-    private static let canPublish = Bundle.main.bundleIdentifier == "com.apxel.Desk.Live"
+    static let canPublish = Bundle.main.bundleIdentifier == "com.apxel.Desk.Live"
     static let items = [
         Item(title: "链接生成小红书…", icon: "link", run: generate),
         Item(title: "恢复链接预览…", icon: "arrow.clockwise", run: resumePreview),

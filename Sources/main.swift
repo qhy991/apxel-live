@@ -273,7 +273,7 @@ MainActor.assumeIsolated {
         ApxelPrepare.run(Array(args.dropFirst()))
         return
     case "--schedule", "--publish-now", "--check-publish-now", "--revise-title", "--authorize":
-        if Bundle.main.bundleIdentifier == "com.apxel.Desk.LinkTest" && args.first != "--authorize" {
+        if !PublishingMenu.canPublish && args.first != "--authorize" {
             logStep("预览测试版不允许操作发布队列。")
             exit(1)
         }
