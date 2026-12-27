@@ -18,11 +18,8 @@ extension CreatorPage {
             throw DeskError("预览区未核实。")
         }
         try verifyOptions(plan)
-        let actions = items.filter { $0.role == "AXButton" && $0.enabled && ["发布","定时发布"].contains($0.name) }
-        guard labels.contains("公开可见"), actions.count == 1, let publish = actions.first
-        else { throw DeskError("未能核实公开可见及唯一发布入口。") }
-        if case .immediate = plan.time, publish.name != "发布" {
-            throw DeskError("找不到立即发布按钮。")
+        guard labels.contains("公开可见"), let publish = items.submitButton(for:plan.time) else {
+            throw DeskError("未能核实公开可见、暂存离开及唯一匹配的发布入口。")
         }
         return publish
     }
@@ -45,7 +42,6 @@ extension CreatorPage {
 @MainActor struct Publication {
     let job:PublishJob
     let chrome:CreatorChrome
-    let brain:PublisherBrain
     func run(_ request: PublicationRequest, infra: Bool) throws {
         guard !FileManager.default.fileExists(atPath:job.marker.path) else { throw DeskError("此压缩包已尝试发布，禁止重发。") }
         try job.verify()
@@ -62,7 +58,7 @@ extension CreatorPage {
         }
         let plan = Appointment(time:time, infra:infra)
         logStep("PLAN time=\(time) infra=\(infra)")
-        try chrome.startImages(account:job.account,brain:brain)
+        try chrome.startImages(account:job.account)
         try job.verify()
         try job.save("choosing_images")
         try chrome.attach(job.draft)
@@ -85,20 +81,11 @@ extension CreatorPage {
             }
         }
         let submit = try ready.review(job,plan).name
-        let options = ready.items.filter { $0.role == "AXButton" && $0.enabled && ["暂存离开",submit].contains($0.name) }.map(\.name)
-        guard options.count == 2, options.contains("暂存离开") else { throw DeskError("操作列表不完整。") }
         try job.save("verified",plan)
-        let goal: String
-        switch time {
-        case .scheduled(let slot): goal = "用户要求定时发布这篇图文，已设置北京时间 \(slot)。"
-        case .immediate: goal = "用户要求立即发布这篇图文，已确认定时发布关闭。"
-        }
-        let decision = try brain.choose(goal:goal + "已核对账号、内容和群聊要求。请选择提交按钮。",options:options)
-        guard decision == submit else { throw DeskError("本机模型未选择提交发布。") }
         try job.verify()
         guard let latest = try chrome.page([CreatorPage.composer]) else { throw DeskError("发布页已变更。") }
         let button = try latest.review(job,plan)
-        guard button.name == decision else { throw DeskError("提交按钮发生变化。") }
+        guard button.name == submit else { throw DeskError("提交按钮发生变化。") }
         let submittedAt = Date()
         try calendar.requireAvailable(time, now:submittedAt)
         try chrome.guardFocus()
@@ -220,9 +207,7 @@ struct ApxelPublisher {
                 return
             }
             try job.save("starting_browser")
-            let brain=PublisherBrain()
-            defer { brain.close() }
-            let publisher=Publication(job:job,chrome:try CreatorChrome(),brain:brain)
+            let publisher=Publication(job:job,chrome:try CreatorChrome())
             try publisher.run(request, infra:decision.infra)
             logStep("APXEL FINISHED")
         } catch {

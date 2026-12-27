@@ -1,6 +1,10 @@
 import AppKit
 import ApplicationServices
 
+extension Field: ComposerControl {
+    var bounds: CGRect? { el.groupBounds }
+}
+
 private enum BodyCounter: String {
     case missing, zero, occupied
 
@@ -132,19 +136,17 @@ extension CreatorChrome {
         _ = try waitUntil(14,"Chrome 未关闭文件面板。") { self.panel == nil ? true : nil }
     }
 
-    func startImages(account:String, brain:PublisherBrain) throws {
+    func startImages(account:String) throws {
         try route(CreatorPage.composer)
-        let p = try read(CreatorPage.composer,account:account) { $0.contains("上传图文") && $0.heading == nil }
-        var seen = Set<String>()
-        let options = p.labels.filter{["上传图文","上传视频","写长文","发播客"].contains($0) && seen.insert($0).inserted}
-        let mode = try brain.choose(goal:"用户要用解压的多张 PNG 或 JPG 卡片配正文发布小红书笔记。请选择保留原图的发布类型。",options:options)
-        guard mode == "上传图文" else { throw DeskError("模型未选择图文模式。") }
-        let live = try read(CreatorPage.composer,account:account) { $0.contains(mode) && $0.heading == nil }
-        let tabs = live.items.filter { $0.name == mode && $0.role == "AXStaticText" }
-        for t in tabs.reversed() {
-            try? click(t.el)
-            pause(0.45)
-            if try page([CreatorPage.composer])?.button("上传图片") != nil { break }
+        let live = try read(CreatorPage.composer,account:account) {
+            $0.labels.contains("上传图文") && $0.heading == nil
+        }
+        if !live.items.contains(where: { $0.role == "AXButton" && $0.name == "上传图片" && $0.enabled }) {
+            guard let window = front?.groupBounds, let page = live.root.groupBounds,
+                  let tab = live.items.imageTab(in: window.intersection(page)) else {
+                throw DeskError("未找到唯一可见的上传图文入口。")
+            }
+            try click(tab.el)
         }
         let form = try read(CreatorPage.composer,account:account,timeout:6) { $0.button("上传图片") != nil && $0.heading == nil }
         guard let upload = form.button("上传图片") else { throw DeskError("找不到上传图片按钮。") }
