@@ -16,11 +16,13 @@
 
 点「链接生成小红书…」，粘贴一条公开的 HTTPS 链接，选择技术解读（`xhs-tech-canvas`）或观点分享（`xhs-opinion-canvas`）。请先确认 Chrome 登录了已安装对应 Skill 的 Gemini 账号。链接和指令会发送给 Gemini，图文由 Gemini 在云端制作。不要粘贴内网地址、私密分享链接或含登录凭证的网址。
 
+要沿用旧稿的语气和版式，在「Gemini 会话」中粘贴原对话地址，如 `https://gemini.google.com/app/会话编号`，公开链接仍填本次文章。菜单会在这台 Mac 上记住会话。清空该栏可新建对话。指定会话时，Apxel 只在该页的空白输入框中提问，要求 Gemini 自拟一个标题，只接受本轮回答里与任务编号匹配的图文包。标题缺失或不符合要求时会停止，避免静默换题。发送后不要在该会话里插入其他问题。
+
 - **仅生成预览** 是默认选项。检查后展示标题、正文和张数，可打开任务文件夹查看原图。独立测试版只提供这个选项。
 - **生成后自动排期公开发布** 在发送链接前确认一次。图文通过检查后，直接投递原 ZIP 到现有定时队列。投递成功后，仍需查看「投递记录」确认平台是否接受排期。
 - **生成后预览并确认立即发布** 在草稿生成后再确认。取消不会投递。
 
-发送时请保持独立的 Chrome 窗口在前台。Apxel 先尝试选择技能。未找到菜单项时会在指令中写明 Skill 名称，要求回答注明所用 Skill。页面上的名称不能独立证明 Gemini 内部运行了该技能。等候回答时可以切换应用，请勿在同一对话追加消息。出现下载提示时请切回原窗口，Chrome 需自动下载到「下载」文件夹。Apxel 只接受本轮对话里的单个匹配附件，并核对新文件的来源和名称。等候生成最多 30 分钟。选「停止链接生成」可以停止后续投递，已经发送的消息仍会保留在 Gemini。
+发送时请保持独立的 Chrome 窗口在前台。新对话先尝试选择技能。指定已有会话或未找到技能菜单时，Apxel 在指令中写明 Skill 名称，要求回答注明所用 Skill。页面上的名称不能独立证明 Gemini 内部运行了该技能。等候回答时可以切换应用。出现下载提示时请切回原窗口，Chrome 需自动下载到「下载」文件夹。Apxel 核对新文件的来源和名称。等候生成最多 30 分钟。选「停止链接生成」可以停止后续投递，已经发送的消息仍会保留在 Gemini。
 
 ## 恢复链接预览
 
@@ -33,10 +35,11 @@
 ```sh
 app="$HOME/Applications/Apxel Live.app"
 open -n -g -W "$app" --args --preview-link "$url" xhs-tech-canvas
+open -n -g -W "$app" --args --preview-link "$url" xhs-tech-canvas --thread "$thread"
 open -n -g -W "$app" --args --resume-link "$job_id"
 ```
 
-上面的 `url` 为目标文章地址，`job_id` 为任务目录名。使用独立测试版时把应用名改成 `Apxel Link Test.app`。
+上面的 `url` 为目标文章地址，`thread` 为已登录的 Gemini 对话地址，`job_id` 为任务目录名。前两条命令分别在新会话和原会话发出请求，按需选择一条。命令行不会读取或修改菜单里记住的会话。使用独立预览版时把应用名改成 `Apxel Preview.app`。
 
 ## 立即发布
 
@@ -112,6 +115,8 @@ swiftc -parse-as-library Sources/PublishingProgress.swift Publisher/Tests/Publis
 build/progress-checks
 swiftc -parse-as-library Sources/Inference.swift Publisher/GeminiDownload.swift Publisher/Tests/GeminiDownloadChecks.swift -o build/download-checks
 build/download-checks
+swiftc -parse-as-library Sources/Inference.swift Publisher/GeminiTurn.swift Tests/GeminiTurnTests.swift -o build/turn-checks
+build/turn-checks
 /usr/bin/python3 -I Publisher/check_link.py
 /usr/bin/python3 -I Publisher/check_prepare.py
 /usr/bin/python3 -I Publisher/check_immediate.py
