@@ -110,6 +110,12 @@ enum PublishingMenu {
         source.placeholderString = "https://…"
         source.usesSingleLineMode = true
         source.widthAnchor.constraint(equalToConstant: 328).isActive = true
+        let thread = LinkField()
+        let threadKey = "GeminiConversation"
+        thread.stringValue = UserDefaults.standard.string(forKey: threadKey) ?? ""
+        thread.placeholderString = "留空新建对话，或粘贴已有会话地址"
+        thread.usesSingleLineMode = true
+        thread.widthAnchor.constraint(equalToConstant: 328).isActive = true
         let skill = NSPopUpButton()
         for (title, name) in LinkRequest.skills {
             skill.addItem(withTitle: "\(title) · \(name)")
@@ -121,7 +127,8 @@ enum PublishingMenu {
             mode.lastItem?.representedObject = choice
         }
         let grid = NSGridView(views: [
-            [NSTextField(labelWithString: "公开链接"), source],
+            [NSTextField(labelWithString: "文章链接"), source],
+            [NSTextField(labelWithString: "Gemini 会话"), thread],
             [NSTextField(labelWithString: "图文风格"), skill],
             [NSTextField(labelWithString: "生成后"), mode]
         ])
@@ -136,12 +143,14 @@ enum PublishingMenu {
         let url = source.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let request: LinkRequest
         do {
-            request = try LinkRequest(url: url, skill: name)
+            let address = thread.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            request = try LinkRequest(url: url, skill: name, conversation: address.isEmpty ? nil : address)
         } catch {
             notify("链接不可用", error.localizedDescription)
             return
         }
         if choice == .schedule, !confirm("将以下链接发送给 Gemini，生成图文后直接投递，无需再次确认。\n\(url)", .schedule) { return }
+        UserDefaults.standard.set(request.conversation, forKey: threadKey)
         startLink(.generate(request), choice)
     }
 
