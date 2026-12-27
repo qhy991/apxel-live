@@ -44,7 +44,7 @@ Apxel Live 首次录音需要允许麦克风，系统弹框出现时可先松手
 
 ## 本地运行结构
 
-在支持权重直读的构建中，选择 MiniCPM 模式，在浮窗「…」中打开 **MiniCPM 低内存模式**。选项默认关闭，空闲时可切换，选择保存在这台 Mac 上。低内存模式跳过录音预加载，仅保留词嵌入、输出层等共享权重，依次读取并计算 36 层，保留后续步骤需要的 KV。生成每个新词元都要再次读取各层，长回答会更慢。此设置只影响浮窗使用的 MiniCPM，不影响本地文字聊天或发布服务。
+在支持权重直读的构建中，选择 MiniCPM 模式，在浮窗「…」中打开 **MiniCPM 低内存模式**。选项默认关闭，空闲时可切换，选择保存在这台 Mac 上。低内存模式跳过录音预加载。它只读取用到的词向量，逐层计算 36 层并保留后续步骤需要的 KV，最后分 10 块计算完整词表的分数。生成每个新词元都要再次读取各层，长回答会更慢。此设置只影响浮窗使用的 MiniCPM，不影响本地文字聊天或发布服务。
 
 语音和图片通过本机管道进入应用内的工作程序。单步直接语音采用 16 kHz 单声道 PCM，录音末尾加入操作编号提示。本机临时目录中的音频和图像在正常处理结束后删除。权重在会话内复用。客户端空闲 90 秒或收到严重内存压力通知时释放模型。另一实例不能同时加载同一套模型。
 
@@ -103,7 +103,7 @@ cmake --build "$out" --target ggml-metal-lib llama-omni-cli --parallel 4
 bash build.sh
 ```
 
-要试用 MiniCPM-o 解码器的权重直读，请先确认 `Brain/apxinf` 指向提供 `apxinf_mlx::Array::from_file_at` 的版本，再运行 `APXEL_MLX_FILE_READ=1 bash build.sh`。直读省去每个张量的临时缓冲区和一次复制，并允许在浮窗切换分层读取。缺少接口会编译失败，读取出错会中止加载。常驻模式加载成功后，`desk-voice-engine` 输出 `mlx-file-read tensors=399 bytes=…`。直接运行引擎时设 `APXEL_STREAM_LAYERS=1` 可验证低内存模式，首次完整计算后输出 `mlx-stream-layers layers=36 tensors=399 bytes=…`。默认构建仍使用原加载方式。
+要试用 MiniCPM-o 解码器的权重直读，请先确认 `Brain/apxinf` 指向提供 `apxinf_mlx::Array::from_file_at` 的版本，再运行 `APXEL_MLX_FILE_READ=1 bash build.sh`。直读省去每个张量的临时缓冲区和一次复制，并允许在浮窗切换分层读取。缺少接口会编译失败，读取出错会中止加载。常驻模式加载成功后，`desk-voice-engine` 输出 `mlx-file-read tensors=399 bytes=…`。直接运行引擎时设 `APXEL_STREAM_LAYERS=1` 可验证低内存模式，第一次遍历模型和计算输出时分别记录 `mlx-stream-layers layers=36` 和 `mlx-stream-head rows=151748 tiles=10`。默认构建仍使用原加载方式。
 
 ## 离线自检
 
