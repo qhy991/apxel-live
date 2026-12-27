@@ -16,9 +16,14 @@ const LAYERS: usize = 36;
 
 pub struct Weights {
     pub embed: Linear,
-    pub layers: Vec<Layer>,
+    layers: Layers,
     pub norm: Array,
     pub head: Linear,
+}
+
+enum Layers {
+    Resident(Vec<Layer>),
+    Streamed(Box<Loader>),
 }
 
 pub struct Layer {
@@ -158,6 +163,16 @@ impl Linear {
 
 impl Weights {
     pub fn load(stream: &Stream, path: &Path) -> Result<Self> {
+        let streaming = match std::env::var("APXEL_STREAM_LAYERS").as_deref() {
+            Err(std::env::VarError::NotPresent) | Ok("0") => false,
+            Ok("1") if cfg!(feature = "mlx-file-read") => true,
+            Ok("1") => {
+                return Err(Error::Contract(
+                    "APXEL_STREAM_LAYERS requires mlx-file-read",
+                ))
+            }
+            _ => return Err(Error::Contract("APXEL_STREAM_LAYERS must be 0 or 1")),
+        };
         let mut f = Loader::open(stream, path)?;
         let head = f.linear("output", VOCAB, WIDTH)?;
         let norm = f.norm("output_norm", WIDTH)?;
@@ -165,34 +180,63 @@ impl Weights {
         if !matches!(embed.packing, Packing::Affine(_)) {
             return Err(Error::Contract("unexpected MiniCPM-o embedding format"));
         }
-        let mut layers = Vec::with_capacity(LAYERS);
-        for i in 0..LAYERS {
-            let name = |s: &str| format!("blk.{i}.{s}");
-            layers.push(Layer {
-                k: f.linear(&name("attn_k"), 1024, WIDTH)?,
-                k_norm: f.norm(&name("attn_k_norm"), 128)?.cast(MlxDType::F16)?,
-                input_norm: f.norm(&name("attn_norm"), WIDTH)?,
-                o: f.linear(&name("attn_output"), WIDTH, WIDTH)?,
-                q: f.linear(&name("attn_q"), WIDTH, WIDTH)?,
-                q_norm: f.norm(&name("attn_q_norm"), 128)?.cast(MlxDType::F16)?,
-                v: f.linear(&name("attn_v"), 1024, WIDTH)?,
-                down: f.linear(&name("ffn_down"), WIDTH, FF)?,
-                gate: f.linear(&name("ffn_gate"), FF, WIDTH)?,
-                post_norm: f.norm(&name("ffn_norm"), WIDTH)?,
-                up: f.linear(&name("ffn_up"), FF, WIDTH)?,
-            });
-        }
-        #[cfg(feature = "mlx-file-read")]
-        eprintln!(
-            "mlx-file-read tensors={} bytes={}",
-            f.tensors_read, f.bytes_read
-        );
+        let layers = if streaming {
+            f.check_file()?;
+            Layers::Streamed(Box::new(f))
+        } else {
+            let layers = (0..LAYERS).map(|i| f.layer(i)).collect::<Result<_>>()?;
+            #[cfg(feature = "mlx-file-read")]
+            eprintln!(
+                "mlx-file-read tensors={} bytes={}",
+                f.tensors_read, f.bytes_read
+            );
+            Layers::Resident(layers)
+        };
         Ok(Self {
             layers,
             norm,
             head,
             embed,
         })
+    }
+
+    pub fn layer_count(&self) -> usize {
+        match &self.layers {
+            Layers::Resident(layers) => layers.len(),
+            Layers::Streamed(_) => LAYERS,
+        }
+    }
+
+    pub fn streaming(&self) -> bool {
+        matches!(self.layers, Layers::Streamed(_))
+    }
+
+    pub fn for_each_layer(
+        &mut self,
+        mut step: impl FnMut(usize, &Layer) -> Result<()>,
+    ) -> Result<()> {
+        match &mut self.layers {
+            Layers::Resident(layers) => {
+                for (i, layer) in layers.iter().enumerate() {
+                    step(i, layer)?;
+                }
+            }
+            Layers::Streamed(loader) => {
+                loader.check_file()?;
+                for i in 0..LAYERS {
+                    step(i, &loader.layer(i)?)?;
+                }
+                loader.check_file()?;
+                #[cfg(feature = "mlx-file-read")]
+                if loader.tensors_read == loader.index.len() {
+                    eprintln!(
+                        "mlx-stream-layers layers={} tensors={} bytes={}",
+                        LAYERS, loader.tensors_read, loader.bytes_read
+                    );
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -202,11 +246,12 @@ struct Tensor {
     offset: u64,
 }
 
-struct Loader<'a> {
+struct Loader {
     reader: BufReader<File>,
     start: u64,
     index: HashMap<String, Tensor>,
-    stream: &'a Stream,
+    stream: Stream,
+    source: std::fs::Metadata,
     q4: MetalKernel,
     q6: Rc<MetalKernel>,
     #[cfg(feature = "mlx-file-read")]
@@ -215,9 +260,10 @@ struct Loader<'a> {
     bytes_read: usize,
 }
 
-impl<'a> Loader<'a> {
-    fn open(stream: &'a Stream, path: &Path) -> Result<Self> {
+impl Loader {
+    fn open(stream: &Stream, path: &Path) -> Result<Self> {
         let mut reader = BufReader::new(File::open(path)?);
+        let source = reader.get_ref().metadata()?;
         let (start, index) = directory(&mut reader)?;
         let q4 = MetalKernel::new(
             stream,
@@ -239,13 +285,39 @@ impl<'a> Loader<'a> {
             reader,
             start,
             index,
-            stream,
+            stream: stream.clone(),
+            source,
             q4,
             q6,
             #[cfg(feature = "mlx-file-read")]
             tensors_read: 0,
             #[cfg(feature = "mlx-file-read")]
             bytes_read: 0,
+        })
+    }
+
+    fn check_file(&self) -> Result<()> {
+        let current = self.reader.get_ref().metadata()?;
+        if current.len() != self.source.len() || current.modified()? != self.source.modified()? {
+            return Err(Error::Contract("MiniCPM-o GGUF changed during streaming"));
+        }
+        Ok(())
+    }
+
+    fn layer(&mut self, i: usize) -> Result<Layer> {
+        let name = |s: &str| format!("blk.{i}.{s}");
+        Ok(Layer {
+            k: self.linear(&name("attn_k"), 1024, WIDTH)?,
+            k_norm: self.norm(&name("attn_k_norm"), 128)?.cast(MlxDType::F16)?,
+            input_norm: self.norm(&name("attn_norm"), WIDTH)?,
+            o: self.linear(&name("attn_output"), WIDTH, WIDTH)?,
+            q: self.linear(&name("attn_q"), WIDTH, WIDTH)?,
+            q_norm: self.norm(&name("attn_q_norm"), 128)?.cast(MlxDType::F16)?,
+            v: self.linear(&name("attn_v"), 1024, WIDTH)?,
+            down: self.linear(&name("ffn_down"), WIDTH, FF)?,
+            gate: self.linear(&name("ffn_gate"), FF, WIDTH)?,
+            post_norm: self.norm(&name("ffn_norm"), WIDTH)?,
+            up: self.linear(&name("ffn_up"), FF, WIDTH)?,
         })
     }
 
@@ -277,7 +349,7 @@ impl<'a> Loader<'a> {
         #[cfg(feature = "mlx-file-read")]
         let raw = {
             let array = Array::from_file_at(
-                self.stream,
+                &self.stream,
                 &[elements],
                 dtype,
                 self.reader.get_ref(),
@@ -292,7 +364,7 @@ impl<'a> Loader<'a> {
             self.reader.seek(std::io::SeekFrom::Start(offset))?;
             let mut data = vec![0; bytes];
             self.reader.read_exact(&mut data)?;
-            Array::from_bytes(self.stream, &[elements], dtype, &data)?
+            Array::from_bytes(&self.stream, &[elements], dtype, &data)?
         };
         Ok((tensor.kind, raw))
     }

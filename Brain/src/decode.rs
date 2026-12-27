@@ -42,7 +42,7 @@ pub struct Decoder {
 
 impl Decoder {
     pub fn new(stream: Stream, weights: Weights) -> Result<Self> {
-        if weights.layers.len() != 36 || weights.embed.rows() != weights.head.rows() {
+        if weights.layer_count() != 36 || weights.embed.rows() != weights.head.rows() {
             return Err(Error::Contract("invalid MiniCPM-o 4.5 decoder geometry"));
         }
         let swiglu = Compiled::with_shapeless(&stream, 1, true, |a| {
@@ -125,8 +125,9 @@ impl Decoder {
     fn transform(&mut self, mut x: Array, pos: usize) -> Result<Array> {
         let rows = x.shape()[0];
         let offset = Array::from_i32(&self.stream, &[1], &[pos as i32])?;
-        let mut pending = Vec::with_capacity(self.weights.layers.len());
-        for (i, layer) in self.weights.layers.iter().enumerate() {
+        let mut pending = Vec::with_capacity(self.weights.layer_count());
+        let streaming = self.weights.streaming();
+        self.weights.for_each_layer(|i, layer| {
             // Keep the residual stream in FP32 while the quantized GEMMs consume FP16.
             let n = x
                 .fast_rms_norm(&layer.input_norm, EPS)?
@@ -162,7 +163,6 @@ impl Decoder {
                 )?
                 .transpose(&[0, 2, 1, 3])?
                 .reshape(&[rows, HIDDEN])?;
-            pending.push(Kv { keys, values });
             x = x.add(&layer.o.project(&attended)?)?;
             let n = x
                 .fast_rms_norm(&layer.post_norm, EPS)?
@@ -172,7 +172,14 @@ impl Decoder {
                 .call(&[layer.gate.project(&n)?, layer.up.project(&n)?])?
                 .remove(0);
             x = x.add(&layer.down.project(&activated)?)?;
-        }
+            // A lazy residual or KV array would keep this block's weights alive.
+            if streaming {
+                self.stream
+                    .eval(&[x.clone(), keys.clone(), values.clone()])?;
+            }
+            pending.push(Kv { keys, values });
+            Ok(())
+        })?;
 
         self.cache = pending;
         Ok(x)

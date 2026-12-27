@@ -43,7 +43,7 @@ pub unsafe extern "C" fn desk_load(file: *const std::ffi::c_char) -> i32 {
         let stream = Stream::metal(0)?;
         set_cache_limit(128 * 1024 * 1024)?;
         let weights = weights::Weights::load(&stream, path)?;
-        let count = weights.layers.len();
+        let count = weights.layer_count();
         let model = Decoder::new(stream, weights)?;
         MODEL.with(|slot| slot.replace(Some(model)));
         Ok(count as i32)
