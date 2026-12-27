@@ -44,7 +44,9 @@ struct CalendarPlan {
 
     private func remaining(_ date: Date, used: [String: [String]]) -> Int {
         let day = Self.day(date)
-        return Self.hours.count - max(used[day]?.count ?? 0, observed[day] ?? 0)
+        let timed = observedSlots.filter { $0.hasPrefix(day + " ") }.count
+        let unmatched = max(0, (observed[day] ?? 0) - timed)
+        return Self.hours.count - (used[day]?.count ?? 0) - unmatched
     }
 
     static func day(_ date: Date) -> String {

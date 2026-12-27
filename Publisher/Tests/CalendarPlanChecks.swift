@@ -64,6 +64,9 @@ import Foundation
         try plan.requireAvailable(.scheduled(evening), now: morning)
         try attempt("b", at: evening)
         try check(visible.availableToday(now:midnight),day)
+        let dateOnly = CalendarPlan(jobs:jobs,account:"test",observed:[day:1])
+        try refused { _ = try dateOnly.resolve(instant, now:midnight) }
+        try check(dateOnly.next(now:morning),tomorrow)
         let other = CalendarPlan(jobs:jobs,account:"test",observed:[day:1],observedSlots:[noon])
         try refused { _ = try other.resolve(instant, now:midnight) }
         try refused { try plan.requireAvailable(.scheduled(evening), now: morning) }
