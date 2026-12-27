@@ -55,7 +55,7 @@ struct Draft: Codable {
 }
 
 struct Appointment {
-    let slot: String
+    let time: PublicationTime
     let infra: Bool
     static let group = "Agent4Infra"
 }
@@ -79,11 +79,11 @@ struct PublishJob {
             throw DeskError("任务内容发生变化，停止发布。")
         }
     }
-    func save(_ state:String, _ plan:Appointment? = nil) throws {
+    func save(_ state:String, _ plan:Appointment? = nil, at date: Date = Date()) throws {
         var record:[String:Any] = ["archive":draft.archive, "sourceDigest":draft.sourceDigest, "account":account,
-            "title":draft.title, "images":draft.images.count, "topics":draft.topics.count, "time":ISO8601DateFormatter().string(from:Date()),"state":state]
+            "title":draft.title, "images":draft.images.count, "topics":draft.topics.count, "time":ISO8601DateFormatter().string(from:date),"state":state]
         if let plan {
-            record["scheduledFor"] = plan.slot
+            if case .scheduled(let slot) = plan.time { record["scheduledFor"] = slot }
             record["infra"] = plan.infra
             if plan.infra { record["requestedGroup"] = Appointment.group }
         }

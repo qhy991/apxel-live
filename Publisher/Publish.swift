@@ -17,10 +17,13 @@ extension CreatorPage {
               labels[preview...].contains(where: {Draft.normalized($0).hasPrefix(String(Draft.normalized(d.body).prefix(20)))}) else {
             throw DeskError("预览区未核实。")
         }
-        try verifyOptions(slot:plan.slot, infra:plan.infra)
+        try verifyOptions(plan)
         let actions = items.filter { $0.role == "AXButton" && $0.enabled && ["发布","定时发布"].contains($0.name) }
         guard labels.contains("公开可见"), actions.count == 1, let publish = actions.first
         else { throw DeskError("未能核实公开可见及唯一发布入口。") }
+        if case .immediate = plan.time, publish.name != "发布" {
+            throw DeskError("找不到立即发布按钮。")
+        }
         return publish
     }
 
@@ -43,7 +46,7 @@ extension CreatorPage {
     let job:PublishJob
     let chrome:CreatorChrome
     let brain:PublisherBrain
-    func run(infra: Bool) throws {
+    func run(_ request: PublicationRequest, infra: Bool) throws {
         guard !FileManager.default.fileExists(atPath:job.marker.path) else { throw DeskError("此压缩包已尝试发布，禁止重发。") }
         try job.verify()
         try chrome.route(CreatorPage.manager)
@@ -53,12 +56,12 @@ extension CreatorPage {
         guard !manager.contains(job.draft.title) else { throw DeskError("笔记管理中已有同名笔记，停止。") }
         logStep("MANAGER verified account and recent titles")
         let calendar = manager.calendar(for:job)
-        guard let slot = try calendar.next() else {
+        guard let time = try calendar.resolve(request) else {
             try job.save("waiting_slot")
             return
         }
-        let plan = Appointment(slot:slot, infra:infra)
-        logStep("PLAN time=\(slot) infra=\(infra)")
+        let plan = Appointment(time:time, infra:infra)
+        logStep("PLAN time=\(time) infra=\(infra)")
         try chrome.startImages(account:job.account,brain:brain)
         try job.verify()
         try job.save("choosing_images")
@@ -66,7 +69,7 @@ extension CreatorPage {
         try job.save("uploading")
         try chrome.fill(job)
         try job.save("configuring",plan)
-        try chrome.configure(job,slot:slot,infra:infra)
+        try chrome.configure(job,plan:plan)
         try job.save("checking_preview",plan)
         var pendingCheck = ""
         let ready = try chrome.read(CreatorPage.composer,account:job.account,timeout:12) { page in
@@ -85,29 +88,42 @@ extension CreatorPage {
         let options = ready.items.filter { $0.role == "AXButton" && $0.enabled && ["暂存离开",submit].contains($0.name) }.map(\.name)
         guard options.count == 2, options.contains("暂存离开") else { throw DeskError("操作列表不完整。") }
         try job.save("verified",plan)
-        let decision = try brain.choose(goal:"用户要求把这篇图文提交给平台定时发布。已核对账号、内容、群聊要求和定时开关，已设置北京时间 \(slot)。请选择提交按钮。",options:options)
-        guard decision == submit else { throw DeskError("本机模型未选择提交定时发布。") }
+        let goal: String
+        switch time {
+        case .scheduled(let slot): goal = "用户要求定时发布这篇图文，已设置北京时间 \(slot)。"
+        case .immediate: goal = "用户要求立即发布这篇图文，已确认定时发布关闭。"
+        }
+        let decision = try brain.choose(goal:goal + "已核对账号、内容和群聊要求。请选择提交按钮。",options:options)
+        guard decision == submit else { throw DeskError("本机模型未选择提交发布。") }
         try job.verify()
         guard let latest = try chrome.page([CreatorPage.composer]) else { throw DeskError("发布页已变更。") }
         let button = try latest.review(job,plan)
         guard button.name == decision else { throw DeskError("提交按钮发生变化。") }
-        try calendar.requireAvailable(slot)
+        let submittedAt = Date()
+        try calendar.requireAvailable(time, now:submittedAt)
         try chrome.guardFocus()
         try Data(job.folder.lastPathComponent.utf8).write(to:job.marker,options:.withoutOverwriting)
-        try job.save("submitting",plan)
-        try chrome.click(button.el)
-        try verifyReceipt(plan)
+        try job.save("submitting",plan,at:submittedAt)
+        try chrome.click(button.el) {
+            if case .immediate(let day) = time, CalendarPlan.day(Date()) != day {
+                throw DeskError("北京时间已跨日，未点击发布。请核对提交记录。")
+            }
+        }
+        try verifyReceipt(plan,submittedAt:submittedAt)
     }
-    func verifyReceipt(_ plan:Appointment) throws {
+    func verifyReceipt(_ plan:Appointment, submittedAt: Date) throws {
         let until = ProcessInfo.processInfo.systemUptime + 25
         var success = false
         while ProcessInfo.processInfo.systemUptime < until {
             if let page = try chrome.page([CreatorPage.success,CreatorPage.composer,CreatorPage.manager]) {
                 if page.location.path == CreatorPage.manager { break }
+                if case .immediate = plan.time, page.location.path == CreatorPage.success && page.contains("定时成功") {
+                    throw DeskError("立即发布返回定时回执，请核对笔记管理，禁止重发。")
+                }
                 if page.location.path == CreatorPage.success && (page.contains("发布成功") || page.contains("定时成功")) ||
                     page.location.path == CreatorPage.composer && page.location.query?.contains("published=true")==true && page.heading==nil {
                     success = true
-                    try job.save("accepted",plan)
+                    if case .scheduled = plan.time { try job.save("accepted",plan) }
                     break
                 }
                 if page.contains("发布失败") { throw DeskError("平台提示发布失败，未重试。") }
@@ -117,17 +133,26 @@ extension CreatorPage {
         if success { pause(5.4) }
         if try chrome.page([CreatorPage.manager]) == nil {
             guard success || (try? chrome.page([CreatorPage.success])) != nil else {
-                throw DeskError("未取得定时回执。请在笔记管理核实，禁止重新发布。")
+                throw DeskError("未取得发布回执。请在笔记管理核实，禁止重新发布。")
             }
             try chrome.route(CreatorPage.manager)
         }
         let page=try chrome.read(CreatorPage.manager,account:job.account,timeout:24) { $0.contains(job.draft.title) }
         let matches=page.labels.filter { $0.contains(job.draft.title) }
         guard matches.count==1 else { throw DeskError("列表中无法唯一核对笔记。") }
-        let matched = matches[0].contains(plan.slot)
-        logStep("MANAGER listed timeMatched=\(matched) scheduledLabel=\(matches[0].contains("定时"))")
-        guard success || matched else { throw DeskError("笔记管理未核实预约时间。请核对，禁止重新提交。") }
-        try job.save(matched ? "scheduled" : "listed",plan)
+        switch plan.time {
+        case .scheduled(let slot):
+            let matched = matches[0].contains(slot)
+            logStep("MANAGER listed timeMatched=\(matched) scheduledLabel=\(matches[0].contains("定时"))")
+            guard success || matched else { throw DeskError("笔记管理未核实预约时间。请核对，禁止重新提交。") }
+            try job.save(matched ? "scheduled" : "listed",plan)
+        case .immediate:
+            guard success else {
+                throw DeskError("无法确认立即发布的回执，请核对笔记管理，禁止重发。")
+            }
+            try page.verifyImmediateListing(title:job.draft.title)
+            try job.save("listed",plan,at:submittedAt)
+        }
     }
 }
 
@@ -143,17 +168,24 @@ struct ApxelPublisher {
     }
 
     @MainActor static func run(_ args: [String]) {
-        _ = NSApplication.shared
-        NSApp.setActivationPolicy(.accessory)
         do {
+            let jobs=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Apxel Publisher/Jobs",isDirectory:true)
+            if args.count == 2, args[0] == "--check-publish-now", !args[1].isEmpty {
+                let day = try CalendarPlan(jobs:jobs,account:args[1]).availableToday()
+                logStep("AVAILABLE \(day)")
+                return
+            }
+            _ = NSApplication.shared
+            NSApp.setActivationPolicy(.accessory)
             if args == ["--authorize"] {
                 try authorize()
                 logStep("ACCESS ready")
                 return
             }
-            guard args.count == 3, ["--schedule", "--revise-title"].contains(args[0]), !args[2].isEmpty else { throw DeskError("请把要定时发布的 ZIP 放进主目录下的 Apxel/待发布 文件夹。") }
+            guard (args.count == 3 && ["--schedule", "--revise-title"].contains(args[0])) ||
+                  (args.count == 4 && args[0] == "--publish-now"), !args[2].isEmpty
+            else { throw DeskError("发布任务参数不完整。") }
             let folder=URL(fileURLWithPath:args[1],isDirectory:true).standardizedFileURL
-            let jobs=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Apxel Publisher/Jobs",isDirectory:true)
             guard folder.deletingLastPathComponent().path == jobs.path, folder.resolvingSymlinksInPath().path == folder.path,
                   folder.lastPathComponent.hasPrefix("job.") else { throw DeskError("非本机任务。") }
             let lock = open(jobs.appendingPathComponent("active.lock").path,O_RDWR|O_CREAT,0o600)
@@ -171,23 +203,27 @@ struct ApxelPublisher {
             guard let receipt = try JSONSerialization.jsonObject(with: Data(contentsOf:job.receipt)) as? [String:Any],
                   receipt["account"] as? String == job.account, receipt["sourceDigest"] as? String == job.draft.sourceDigest
             else { throw DeskError("任务账号或素材不一致。") }
-            if !AXIsProcessTrusted() {
-                try job.save("awaiting_accessibility")
-                try authorize()
-            }
-            if let session = CGSessionCopyCurrentDictionary() as? [String:Any], session["CGSSessionScreenIsLocked"] as? Bool == true {
-                try job.save("waiting_unlock")
+            let request: PublicationRequest = args[0] == "--publish-now" ? .immediate(day:args[3]) : .nextSlot
+            guard try CalendarPlan(jobs:jobs,account:job.account).resolve(request) != nil else {
+                try job.save("waiting_slot")
                 return
             }
-            if try CalendarPlan(jobs: jobs, account: job.account).next() == nil {
-                try job.save("waiting_slot")
+            if !AXIsProcessTrusted() {
+                try job.save("awaiting_accessibility")
+                if case .immediate = request { throw DeskError("需要给 Apxel Live 开启辅助功能。尚未提交。") }
+                try authorize()
+            }
+            guard let session = CGSessionCopyCurrentDictionary() as? [String:Any],
+                  session["CGSSessionScreenIsLocked"] as? Bool != true else {
+                try job.save("waiting_unlock")
+                if case .immediate = request { throw DeskError("请先解锁 Mac 并重新确认立即发布。尚未提交。") }
                 return
             }
             try job.save("starting_browser")
             let brain=PublisherBrain()
             defer { brain.close() }
             let publisher=Publication(job:job,chrome:try CreatorChrome(),brain:brain)
-            try publisher.run(infra:decision.infra)
+            try publisher.run(request, infra:decision.infra)
             logStep("APXEL FINISHED")
         } catch {
             logStep("APXEL STOP: "+error.localizedDescription)

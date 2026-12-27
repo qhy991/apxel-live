@@ -78,7 +78,7 @@ extension CreatorPage {
         location.path == Self.manager ? titleFields(title,in:items).count : 0
     }
 
-    func titleEditControl(title: String, diagnose: Bool = true) throws -> EditLookup {
+    private func noteRow(title: String) throws -> (anchor: Field, branch: [Field], row: [Field], boundary: String) {
         guard location.path == Self.manager else { throw DeskError("当前页面不是笔记管理。") }
         let targets = titleFields(title,in:items)
         guard targets.count == 1, let anchor = targets.first else {
@@ -111,6 +111,21 @@ extension CreatorPage {
             if isRow || !markers.isEmpty { row = fields }
             if isRow || fields.contains(where:{ destructive.contains(actionName($0.rowLabel)) }) { boundary = "row"; break }
         }
+        return (anchor, titleBranch, row, boundary)
+    }
+
+    func verifyImmediateListing(title: String) throws {
+        let row = try noteRow(title:title).row
+        guard !row.isEmpty, !row.contains(where:{ field in
+            let text = actionName(field.rowLabel.replacingOccurrences(of:title,with:""))
+            return text.contains("定时") || text.contains("待发布") || text.contains("立即发布")
+        }) else {
+            throw DeskError("笔记管理未能核实即时发布状态，请核对，禁止重发。")
+        }
+    }
+
+    func titleEditControl(title: String, diagnose: Bool = true) throws -> EditLookup {
+        let (anchor, titleBranch, row, boundary) = try noteRow(title:title)
         var controls = [String]()
         var edits = [Field]()
         for field in row {

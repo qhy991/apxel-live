@@ -11,7 +11,7 @@ private extension CreatorPage {
         guard labels.contains("\(count)/18"),
               items.filter({ $0.role == "AXButton" && $0.name == "图片编辑器说明" }).count == count,
               labels.contains("公开可见") else { throw DeskError("图片数量或可见范围发生变化。") }
-        try verifyOptions(slot:change.scheduledFor,infra:change.infra)
+        try verifyOptions(Appointment(time:.scheduled(change.scheduledFor),infra:change.infra))
         let saveNames = ["保存修改","确认修改","提交修改","完成修改","保存","更新笔记","确认编辑","修改笔记","定时发布"]
         let actions = items.filter { $0.role == "AXButton" && saveNames.contains($0.name) && $0.enabled }
         guard actions.count == 1, let save = actions.first else {
