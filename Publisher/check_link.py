@@ -39,11 +39,17 @@ with TemporaryDirectory(dir=Path.cwd() / "build") as tmp:
     assert not list((home / "Library/Caches").glob("Apxel-Preview-*"))
     print("PASS local ZIP preview checks UTF-16 length and image decoding before inference, no queue or cache left")
 
-    for bad in ["file:///tmp/document", "https://user@host.com/s", "https://example.org/\ncmd", "https://localhost/"]:
+    thread = "https://gemini.google.com/u/1/app/abc123"
+    for bad in ["file:///tmp/document", "https://user@host.com/s", "https://example.org/\ncmd", "https://localhost/", thread]:
         failure = run(live, "--preview-link", bad)
         assert failure.returncode != 0 and "PREVIEW STOP" in failure.stdout, failure
     assert run(live, "--preview-link", "https://example.org/", "other").returncode != 0
-    print("PASS rejected invalid link and skill before launching Chrome")
+    for bad in ["", "https://gemini.google.com/app", thread + "?query", thread + "#anchor", thread + "/../new",
+                thread + "%2fnew", thread.replace(".com/", ".com.example.org/"), thread.replace("https://", "https://a@")]:
+        failure = run(live, "--preview-link", "https://example.org/", "--thread", bad)
+        assert failure.returncode != 0 and "请填写 Gemini 会话地址" in failure.stdout, failure
+    assert not (home / "Apxel").exists()
+    print("PASS rejected invalid article, skill and conversation before opening Chrome")
 
     job_id = str(uuid.uuid4()).upper()
     job = home / "Apxel/链接预览" / job_id
@@ -63,7 +69,8 @@ with TemporaryDirectory(dir=Path.cwd() / "build") as tmp:
         z.writestr("01.png", pic)
         z.writestr("copywriting.txt", "标题：" + title + "\n正文：合成素材\n话题：#测试")
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-    for invalid in [dict(id=str(uuid.uuid4())), dict(skill="other"), dict(url="file:///tmp/paper")]:
+    for invalid in [dict(id=str(uuid.uuid4())), dict(skill="other"), dict(url="file:///tmp/paper"),
+                    dict(conversation=thread + "/new")]:
         request.write_text(json.dumps(dict(source, **invalid)))
         rejected = run(live, "--resume-link", job_id)
         assert rejected.returncode != 0 and "PREVIEW STOP" in rejected.stdout, rejected
@@ -74,7 +81,7 @@ with TemporaryDirectory(dir=Path.cwd() / "build") as tmp:
     other_id = str(uuid.uuid4()).upper()
     other = job.parent / other_id
     other.mkdir(mode=0o700)
-    (other / "request.json").write_text(json.dumps(dict(source, id=other_id)))
+    (other / "request.json").write_text(json.dumps(dict(source, id=other_id, conversation=thread)))
     other_stem = "apxel_" + other_id.lower()[:12].replace("-", "") + "_cards"
     (other / (other_stem + ".zip")).write_bytes(archive.read_bytes())
     for _ in range(2):
@@ -87,6 +94,25 @@ with TemporaryDirectory(dir=Path.cwd() / "build") as tmp:
         assert json.loads((job / "receipt.json").read_text())["state"] == "prepared"
         assert not (job / "send-started").exists()
     print("PASS repeat preview, preserved title, no send, no live queue")
+
+    preview = run(live, "--resume-link", other_id)
+    assert preview.returncode == 0 and json.loads((other / "draft.json").read_text())["title"] == title, preview
+    manifest = other / "input.json"
+    manifest.write_text(json.dumps(dict(json.loads(manifest.read_text()), title="另一个合法标题")))
+    mismatch = run(live, "--resume-link", other_id)
+    assert mismatch.returncode != 0 and "标题不一致" in mismatch.stdout, mismatch
+    for prefix in ["", "标题：2. 实测全胜\n"]:
+        bad_id = str(uuid.uuid4()).upper()
+        folder = job.parent / bad_id
+        folder.mkdir(mode=0o700)
+        (folder / "request.json").write_text(json.dumps(dict(source, id=bad_id, conversation=thread)))
+        with zipfile.ZipFile(folder / ("apxel_" + bad_id.lower()[:12].replace("-", "") + "_cards.zip"), "w") as z:
+            z.writestr("01.png", pic)
+            z.writestr("copywriting.txt", prefix + "正文：合成素材")
+        failure = run(live, "--resume-link", bad_id)
+        assert failure.returncode != 0 and "缺少合规标题" in failure.stdout, failure
+        assert not (folder / "draft.json").exists() and not queue.exists()
+    print("PASS continued generation preserved the supplied title and stopped before local retitling")
     original = archive.read_bytes()
     archive.write_bytes(original + b"changed")
     bad = run(live, "--resume-link", job_id)
