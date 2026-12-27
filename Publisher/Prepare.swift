@@ -33,7 +33,7 @@ struct ApxelPrepare {
                 }
                 draft.title = before.title
             } else {
-                draft.title = try brain.title(explicit:draft.title,body:draft.body,cover:draft.images[0],archive:draft.archive)
+                draft.title = try brain.title(explicit:draft.title, body:draft.body, cover:draft.images[0])
                 try JSONEncoder().encode(draft).write(to:result,options:.withoutOverwriting)
             }
             let pin=try draft.validate(folder)

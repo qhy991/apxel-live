@@ -33,7 +33,7 @@ struct TitleRevision: Codable {
               !FileManager.default.fileExists(atPath:file(job).path)
         else { throw DeskError("素材不匹配或已有改题记录。") }
         logStep("ORIGINAL titleUTF16=\(source.title.utf16.count) body=\(source.body.count)")
-        let title = try brain.title(explicit:source.title, body:source.body, cover:job.draft.images[0],archive:source.archive)
+        let title = try brain.title(explicit:source.title, body:source.body, cover:job.draft.images[0])
         guard title != original.title else { throw DeskError("没有得到不同的标题。") }
         let proposal = TitleRevision(account:job.account,sourceDigest:original.sourceDigest,
             fingerprint:job.fingerprint,oldTitle:original.title,newTitle:title,

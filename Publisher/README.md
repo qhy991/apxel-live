@@ -14,7 +14,9 @@
 
 一个 ZIP 放 1 至 18 张从 01 起连续编号的 PNG 或 JPEG 卡片，首图为封面。再附一份 UTF-8 文案，可用「标题」「正文」「话题」分段。多个文本文件时请把要用的文案命名为 `copywriting.txt`。
 
-合格的作者原题直接保留。超过 20 个 UTF-16 单元的标题会作为拟题素材保留。缺少合格标题时，MiniCPM-o 4.5 结合封面、原题和正文拟题。程序检查长度、章节编号、部分夸张词、原文中的数字和主题词。多个候选通过检查时由模型再选一次。首次没有合格候选时再拟一次，仍然失败就停止。关键词核对不能代替事实核查。
+合格的作者原题和已有草稿会保留。缺少合格标题时，本机 MiniCPM-o 4.5 结合封面、原题和正文开头，分别从个人看法、具体问题和意外细节拟题。ZIP 文件名不再决定标题开头。
+
+Apxel 会把比较问句里的「能碾压」等说法改成「能超过」，再核对长度（最多 20 个 UTF-16 单元）、原文中的专名、数字和主题词。程序跳过章节名、部分夸张说法和缺少依据的亲测表述，采用第一条通过检查的标题。如果整批都没通过或模型回答过长，模型会再试一次简短问句。仍无合格标题就停止。词语匹配无法判断整句话是否属实。需要指定标题时，请在 ZIP 文案中写明。
 
 - 登录 Mac 后，服务在投递箱变化时启动，每分钟也检查一次。队列依次运行。Mac 需要解锁，Chrome 需要登录指定账号。处理时请勿切换窗口。Apxel 会使用并清空本次粘贴的剪贴板内容，原剪贴板不会恢复。
 - Apxel 从次日开始查找未来七天内北京时间 12:00 或 20:00 的空位，每个账号每天最多两篇。没有空位就留在投递箱。管理页只显示日期、无法与本机记录按时间匹配时，会保守地多算一次。Apxel 只能核对本机记录和管理页可见的时间，无法阻止其他设备另行发帖。
@@ -62,6 +64,8 @@ jobs="$HOME/Library/Application Support/Apxel Publisher/Jobs"
 
 ```sh
 bash build.sh
+swiftc -parse-as-library Publisher/TitleSource.swift Publisher/Tests/TitleSourceChecks.swift -o build/title-checks
+build/title-checks
 /usr/bin/python3 -I Publisher/check_prepare.py
 /usr/bin/python3 -I Publisher/check_immediate.py
 ```
