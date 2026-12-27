@@ -11,19 +11,28 @@ use std::{
 
 const WIDTH: usize = 4096;
 const FF: usize = 12288;
-const VOCAB: usize = 151748;
+pub const VOCAB: usize = 151748;
 const LAYERS: usize = 36;
+const HEAD_TILE: usize = 16384;
 
 pub struct Weights {
-    pub embed: Linear,
-    layers: Layers,
     pub norm: Array,
-    pub head: Linear,
+    storage: Storage,
 }
 
-enum Layers {
-    Resident(Vec<Layer>),
-    Streamed(Box<Loader>),
+enum Storage {
+    Resident {
+        embed: Linear,
+        layers: Vec<Layer>,
+        head: Linear,
+    },
+    Streamed {
+        loader: Box<Loader>,
+        embed: Region,
+        head: Region,
+        logged_layers: bool,
+        logged_head: bool,
+    },
 }
 
 pub struct Layer {
@@ -106,17 +115,22 @@ pub struct Linear {
 }
 
 impl Linear {
-    pub fn rows(&self) -> usize {
-        self.rows
-    }
-
-    pub fn embed(&self, ids: &Array) -> Result<Array> {
+    // Streamed rows are already in token order, including duplicate ids.
+    fn embed(&self, ids: Option<&[i32]>) -> Result<Array> {
         let Packing::Affine([words, scales, biases]) = &self.packing else {
             return Err(Error::Contract("expected Q4_K token embeddings"));
         };
-        words
-            .take(ids, 0)?
-            .dequantize(&scales.take(ids, 0)?, &biases.take(ids, 0)?, 32, 4)
+        let [words, scales, biases] = if let Some(ids) = ids {
+            let ids = Array::from_i32(words.stream(), &[ids.len()], ids)?;
+            [
+                words.take(&ids, 0)?,
+                scales.take(&ids, 0)?,
+                biases.take(&ids, 0)?,
+            ]
+        } else {
+            [words.clone(), scales.clone(), biases.clone()]
+        };
+        words.dequantize(&scales, &biases, 32, 4)
     }
 
     pub fn project(&self, x: &Array) -> Result<Array> {
@@ -174,70 +188,151 @@ impl Weights {
             _ => return Err(Error::Contract("APXEL_STREAM_LAYERS must be 0 or 1")),
         };
         let mut f = Loader::open(stream, path)?;
-        let head = f.linear("output", VOCAB, WIDTH)?;
-        let norm = f.norm("output_norm", WIDTH)?;
-        let embed = f.linear("token_embd", VOCAB, WIDTH)?;
-        if !matches!(embed.packing, Packing::Affine(_)) {
-            return Err(Error::Contract("unexpected MiniCPM-o embedding format"));
-        }
-        let layers = if streaming {
+        let (norm, storage) = if streaming {
+            let head = f.region("output", &[WIDTH, VOCAB])?;
+            let norm = f.norm("output_norm", WIDTH)?;
+            let embed = f.region("token_embd", &[WIDTH, VOCAB])?;
+            if embed.kind != 12 || head.kind != 14 {
+                return Err(Error::Contract(
+                    "streaming expects Q4_K embeddings and Q6_K output",
+                ));
+            }
             f.check_file()?;
-            Layers::Streamed(Box::new(f))
+            (
+                norm,
+                Storage::Streamed {
+                    loader: Box::new(f),
+                    embed,
+                    head,
+                    logged_layers: false,
+                    logged_head: false,
+                },
+            )
         } else {
+            let head = f.linear("output", VOCAB, WIDTH)?;
+            let norm = f.norm("output_norm", WIDTH)?;
+            let embed = f.linear("token_embd", VOCAB, WIDTH)?;
+            if !matches!(embed.packing, Packing::Affine(_)) {
+                return Err(Error::Contract("unexpected MiniCPM-o embedding format"));
+            }
             let layers = (0..LAYERS).map(|i| f.layer(i)).collect::<Result<_>>()?;
             #[cfg(feature = "mlx-file-read")]
             eprintln!(
                 "mlx-file-read tensors={} bytes={}",
-                f.tensors_read, f.bytes_read
+                f.regions_read, f.bytes_read
             );
-            Layers::Resident(layers)
+            (
+                norm,
+                Storage::Resident {
+                    embed,
+                    layers,
+                    head,
+                },
+            )
         };
-        Ok(Self {
-            layers,
-            norm,
-            head,
-            embed,
-        })
+        Ok(Self { norm, storage })
     }
 
     pub fn layer_count(&self) -> usize {
-        match &self.layers {
-            Layers::Resident(layers) => layers.len(),
-            Layers::Streamed(_) => LAYERS,
+        match &self.storage {
+            Storage::Resident { layers, .. } => layers.len(),
+            Storage::Streamed { .. } => LAYERS,
         }
     }
 
     pub fn streaming(&self) -> bool {
-        matches!(self.layers, Layers::Streamed(_))
+        matches!(self.storage, Storage::Streamed { .. })
+    }
+
+    pub fn embed(&mut self, ids: &[i32]) -> Result<Array> {
+        match &mut self.storage {
+            Storage::Resident { embed, .. } => embed.embed(Some(ids)),
+            Storage::Streamed { loader, embed, .. } => {
+                loader.check_file()?;
+                let raw = if let [id] = ids {
+                    loader.read_rows(embed, *id as usize, 1)?
+                } else {
+                    let rows = ids
+                        .iter()
+                        .map(|&id| loader.read_rows(embed, id as usize, 1))
+                        .collect::<Result<Vec<_>>>()?;
+                    Array::concat(&rows.iter().collect::<Vec<_>>(), 0)?
+                };
+                loader.check_file()?;
+                loader.pack(embed.kind, raw, ids.len(), WIDTH)?.embed(None)
+            }
+        }
     }
 
     pub fn for_each_layer(
         &mut self,
         mut step: impl FnMut(usize, &Layer) -> Result<()>,
     ) -> Result<()> {
-        match &mut self.layers {
-            Layers::Resident(layers) => {
+        match &mut self.storage {
+            Storage::Resident { layers, .. } => {
                 for (i, layer) in layers.iter().enumerate() {
                     step(i, layer)?;
                 }
             }
-            Layers::Streamed(loader) => {
+            Storage::Streamed {
+                loader,
+                logged_layers,
+                ..
+            } => {
                 loader.check_file()?;
                 for i in 0..LAYERS {
                     step(i, &loader.layer(i)?)?;
                 }
                 loader.check_file()?;
-                #[cfg(feature = "mlx-file-read")]
-                if loader.tensors_read == loader.index.len() {
-                    eprintln!(
-                        "mlx-stream-layers layers={} tensors={} bytes={}",
-                        LAYERS, loader.tensors_read, loader.bytes_read
-                    );
+                if !*logged_layers {
+                    eprintln!("mlx-stream-layers layers={LAYERS}");
+                    *logged_layers = true;
                 }
             }
         }
         Ok(())
     }
+
+    pub fn logits(&mut self, last: &Array) -> Result<Array> {
+        match &mut self.storage {
+            Storage::Resident { head, .. } => head.project(last),
+            Storage::Streamed {
+                loader,
+                head,
+                logged_head,
+                ..
+            } => {
+                loader.check_file()?;
+                let mut tiles = Vec::with_capacity(VOCAB.div_ceil(HEAD_TILE));
+                for start in (0..VOCAB).step_by(HEAD_TILE) {
+                    let rows = (VOCAB - start).min(HEAD_TILE);
+                    let raw = loader.read_rows(head, start, rows)?;
+                    let tile = loader.pack(head.kind, raw, rows, WIDTH)?.project(last)?;
+                    // Force the projection before the next read to release these weights.
+                    loader.stream.eval(std::slice::from_ref(&tile))?;
+                    tiles.push(tile);
+                }
+                loader.check_file()?;
+                let logits = Array::concat(&tiles.iter().collect::<Vec<_>>(), 1)?;
+                if !*logged_head {
+                    loader.stream.eval(std::slice::from_ref(&logits))?;
+                    eprintln!("mlx-stream-head rows={VOCAB} tiles={}", tiles.len());
+                    *logged_head = true;
+                }
+                Ok(logits)
+            }
+        }
+    }
+}
+
+// A validated tensor with an absolute file offset. Each GGUF matrix row is
+// composed of whole quantization blocks. A vector is a single row.
+struct Region {
+    offset: u64,
+    kind: u32,
+    dtype: MlxDType,
+    rows: usize,
+    row_elements: usize,
 }
 
 struct Tensor {
@@ -255,7 +350,7 @@ struct Loader {
     q4: MetalKernel,
     q6: Rc<MetalKernel>,
     #[cfg(feature = "mlx-file-read")]
-    tensors_read: usize,
+    regions_read: usize,
     #[cfg(feature = "mlx-file-read")]
     bytes_read: usize,
 }
@@ -290,7 +385,7 @@ impl Loader {
             q4,
             q6,
             #[cfg(feature = "mlx-file-read")]
-            tensors_read: 0,
+            regions_read: 0,
             #[cfg(feature = "mlx-file-read")]
             bytes_read: 0,
         })
@@ -321,7 +416,7 @@ impl Loader {
         })
     }
 
-    fn read(&mut self, name: &str, shape: &[usize]) -> Result<(u32, Array)> {
+    fn region(&self, name: &str, shape: &[usize]) -> Result<Region> {
         let tensor = self
             .index
             .get(&format!("{name}.weight"))
@@ -329,11 +424,10 @@ impl Loader {
         if tensor.shape != shape {
             return Err(Error::Other(format!("GGUF {name} shape mismatch")));
         }
-        let n: usize = shape.iter().product();
-        let (elements, dtype) = match (tensor.kind, shape.len()) {
-            (0, 1) => (n, MlxDType::F32),
-            (12, 2) => (n / 256 * 144, MlxDType::U8),
-            (14, 2) => (n / 256 * 210, MlxDType::U8),
+        let (rows, row_elements, dtype) = match (tensor.kind, shape) {
+            (0, &[n]) => (1, n, MlxDType::F32),
+            (12, &[cols, rows]) if cols % 256 == 0 => (rows, cols / 256 * 144, MlxDType::U8),
+            (14, &[cols, rows]) if cols % 256 == 0 => (rows, cols / 256 * 210, MlxDType::U8),
             _ => {
                 return Err(Error::Other(format!(
                     "GGUF unsupported {name} type {}",
@@ -345,7 +439,34 @@ impl Loader {
             .start
             .checked_add(tensor.offset)
             .ok_or(Error::Contract("GGUF offset overflow"))?;
+        let bytes = row_elements * dtype.size_in_bytes() * rows;
+        if offset
+            .checked_add(bytes as u64)
+            .is_none_or(|end| end > self.source.len())
+        {
+            return Err(Error::Contract("GGUF tensor exceeds file length"));
+        }
+        Ok(Region {
+            offset,
+            kind: tensor.kind,
+            dtype,
+            rows,
+            row_elements,
+        })
+    }
+
+    fn read_rows(&mut self, tensor: &Region, start: usize, rows: usize) -> Result<Array> {
+        if rows == 0 || start >= tensor.rows || rows > tensor.rows - start {
+            return Err(Error::Contract("invalid GGUF row range"));
+        }
+        let dtype = tensor.dtype;
+        let elements = rows * tensor.row_elements;
         let bytes = elements * dtype.size_in_bytes();
+        let skip = start * tensor.row_elements * dtype.size_in_bytes();
+        let offset = tensor
+            .offset
+            .checked_add(skip as u64)
+            .ok_or(Error::Contract("GGUF row offset overflow"))?;
         #[cfg(feature = "mlx-file-read")]
         let raw = {
             let array = Array::from_file_at(
@@ -355,7 +476,7 @@ impl Loader {
                 self.reader.get_ref(),
                 offset,
             )?;
-            self.tensors_read += 1;
+            self.regions_read += 1;
             self.bytes_read += bytes;
             array
         };
@@ -366,15 +487,21 @@ impl Loader {
             self.reader.read_exact(&mut data)?;
             Array::from_bytes(&self.stream, &[elements], dtype, &data)?
         };
-        Ok((tensor.kind, raw))
+        Ok(raw)
     }
 
     fn norm(&mut self, name: &str, d: usize) -> Result<Array> {
-        Ok(self.read(name, &[d])?.1)
+        let region = self.region(name, &[d])?;
+        self.read_rows(&region, 0, 1)
     }
 
     fn linear(&mut self, name: &str, rows: usize, cols: usize) -> Result<Linear> {
-        let (kind, raw) = self.read(name, &[cols, rows])?;
+        let region = self.region(name, &[cols, rows])?;
+        let raw = self.read_rows(&region, 0, rows)?;
+        self.pack(region.kind, raw, rows, cols)
+    }
+
+    fn pack(&self, kind: u32, raw: Array, rows: usize, cols: usize) -> Result<Linear> {
         let packing = if kind == 12 {
             let groups = [rows, cols / 32];
             // SAFETY: each 144-byte block produces 32 disjoint words, and
