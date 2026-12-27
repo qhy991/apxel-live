@@ -1,6 +1,7 @@
 """Link the local apxinf-metal decoder to the omni encoders and tokenizer."""
 import os
 from pathlib import Path
+import plistlib
 import shlex
 import subprocess
 import tempfile
@@ -16,7 +17,8 @@ bundle = Path(sys.argv[1]).resolve()
 output = bundle / "MacOS/desk-voice-engine"
 libs = bundle / "Frameworks"
 cargo = ["cargo", "build", "--lib", "--release", "--locked", "--offline", "-j", "4"]
-if os.environ.get("APXEL_MLX_FILE_READ") == "1":
+file_read = os.environ.get("APXEL_MLX_FILE_READ") == "1"
+if file_read:
     cargo.extend(["--features", "mlx-file-read"])
 subprocess.run(cargo, cwd=app / "Brain", check=True)
 flags = []
@@ -46,3 +48,13 @@ with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
             subprocess.run(["install_name_tool","-delete_rpath",str(libdir),target], check=True)
         subprocess.run(["codesign","-f","-s","-",target], check=True)
     subprocess.run(["codesign","-f","-s","-",output], check=True)
+
+plist = bundle / "Info.plist"
+info = plistlib.loads(plist.read_bytes())
+capability = "ApxelSupportsStreamedLayers"
+if file_read or capability in info:
+    if file_read:
+        info[capability] = True
+    else:
+        del info[capability]
+    plist.write_bytes(plistlib.dumps(info, sort_keys=False))
