@@ -171,7 +171,7 @@ struct ApxelPublisher {
         do {
             let jobs=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Apxel Publisher/Jobs",isDirectory:true)
             if args.count == 2, args[0] == "--check-publish-now", !args[1].isEmpty {
-                let day = try CalendarPlan(jobs:jobs,account:args[1]).availableToday()
+                let day = try CalendarPlan(jobs:jobs,account:args[1]).validatedImmediateDay()
                 logStep("AVAILABLE \(day)")
                 return
             }
