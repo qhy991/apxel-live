@@ -1,4 +1,4 @@
-use crate::weights::{Linear, Weights};
+use crate::weights::{Linear, Weights, VOCAB};
 use apxinf_core::{Error, Result};
 use apxinf_mlx::{greedy_token_arrays, Array, Compiled, MlxDType, Stream};
 
@@ -42,7 +42,7 @@ pub struct Decoder {
 
 impl Decoder {
     pub fn new(stream: Stream, weights: Weights) -> Result<Self> {
-        if weights.layer_count() != 36 || weights.embed.rows() != weights.head.rows() {
+        if weights.layer_count() != 36 {
             return Err(Error::Contract("invalid MiniCPM-o 4.5 decoder geometry"));
         }
         let swiglu = Compiled::with_shapeless(&stream, 1, true, |a| {
@@ -67,21 +67,14 @@ impl Decoder {
         }
     }
 
-    fn lookup(&self, ids: &[i32]) -> Result<Array> {
-        if ids.is_empty()
-            || ids.len() > CONTEXT
-            || ids
-                .iter()
-                .any(|&id| id as usize >= self.weights.embed.rows())
-        {
+    fn lookup(&mut self, ids: &[i32]) -> Result<Array> {
+        if ids.is_empty() || ids.len() > CONTEXT || ids.iter().any(|&id| id as usize >= VOCAB) {
             return Err(Error::Contract("invalid MiniCPM-o token input"));
         }
-        self.weights
-            .embed
-            .embed(&Array::from_i32(&self.stream, &[ids.len()], ids)?)
+        self.weights.embed(ids)
     }
 
-    pub fn embed(&self, ids: &[i32]) -> Result<Vec<f32>> {
+    pub fn embed(&mut self, ids: &[i32]) -> Result<Vec<f32>> {
         self.lookup(ids)?.to_f32_vec()
     }
 
@@ -119,7 +112,8 @@ impl Decoder {
         if pos >= CONTEXT {
             return Err(Error::Contract("MiniCPM-o context full"));
         }
-        self.forward(self.lookup(&[id as i32])?.cast(MlxDType::F32)?, pos)
+        let input = self.lookup(&[id as i32])?.cast(MlxDType::F32)?;
+        self.forward(input, pos)
     }
 
     fn transform(&mut self, mut x: Array, pos: usize) -> Result<Array> {
@@ -193,7 +187,7 @@ impl Decoder {
             .slice_axis(0, rows - 1, rows)?
             .fast_rms_norm(&self.weights.norm, EPS)?
             .cast(MlxDType::F16)?;
-        let logits = self.weights.head.project(&last)?;
+        let logits = self.weights.logits(&last)?;
         let (_, checked) = greedy_token_arrays(&logits)?;
         let mut outputs = Vec::with_capacity(1 + 2 * self.cache.len());
         outputs.push(checked.clone());
@@ -204,7 +198,7 @@ impl Decoder {
         );
         self.stream.eval(&outputs)?;
         let id = checked.to_u32_scalar()?;
-        if id as usize >= self.weights.embed.rows() {
+        if id as usize >= VOCAB {
             return Err(Error::Contract("MiniCPM-o returned invalid logits"));
         }
         Ok(id)
