@@ -1,4 +1,4 @@
-import Foundation
+import CoreGraphics
 
 protocol ComposerControl {
     var role: String { get }
