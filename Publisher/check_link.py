@@ -21,6 +21,24 @@ with TemporaryDirectory(dir=Path.cwd() / "build") as tmp:
     def run(*args):
         return subprocess.run(args, capture_output=True, text=True, env=env, timeout=20)
 
+    oversized = home / "long_cards.zip"
+    with zipfile.ZipFile(oversized, "w") as z:
+        z.writestr("01.png", pic)
+        z.writestr("copywriting.txt", "正文：" + "图" * 999 + "🎨")
+    failed = run(live, "--preview-zip", oversized)
+    message = failed.stdout + failed.stderr
+    assert failed.returncode != 0 and "1001" in message and "1000" in message, failed
+    assert run(live, "--preview-zip", oversized, "--publish-now").returncode != 0
+    broken = home / "broken_cards.zip"
+    with zipfile.ZipFile(broken, "w") as z:
+        z.writestr("01.png", pic[:8])
+        z.writestr("copywriting.txt", "标题：图片检查\n正文：合成素材")
+    failed = run(live, "--preview-zip", broken)
+    assert failed.returncode != 0 and "无法解码第 1 张卡片" in failed.stdout + failed.stderr, failed
+    assert not (home / "Apxel").exists() and not (home / "Library/Application Support/Apxel Publisher").exists()
+    assert not list((home / "Library/Caches").glob("Apxel-Preview-*"))
+    print("PASS local ZIP preview checks UTF-16 length and image decoding before inference, no queue or cache left")
+
     for bad in ["file:///tmp/document", "https://user@host.com/s", "https://example.org/\ncmd", "https://localhost/"]:
         failure = run(live, "--preview-link", bad)
         assert failure.returncode != 0 and "PREVIEW STOP" in failure.stdout, failure

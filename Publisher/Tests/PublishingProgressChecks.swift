@@ -32,6 +32,8 @@ import Foundation
         await expect("核对任务")
         try save("uploading", digest: source)
         await expect("上传图文")
+        let local = await PublishingProgress(preview: job).label()
+        precondition(local.hasPrefix("核对预览 "), local)
         try save("listed", digest: source)
         await expect("核对回执")
         try Data().write(to: receipt)
