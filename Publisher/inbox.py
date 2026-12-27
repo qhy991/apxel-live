@@ -180,11 +180,12 @@ def immediate(path, confirmation):
     if check.returncode or not available:
         raise ValueError(stop_reason(check.stdout, account, "无法核实今日发布名额，请检查投递记录。"))
     day = available[1]
+    token = hashlib.sha256(f"{day}\0{account}\0{source}".encode()).hexdigest()
     if not confirmation:
-        print(day, source)
+        print(day, token)
         return
-    if confirmation != [day, source]:
-        raise ValueError("日期或 ZIP 内容已变化，请重新确认。")
+    if confirmation != [day, token]:
+        raise ValueError("日期、账号或 ZIP 内容已变化，请重新确认。")
     job = stage(path, source, account)
     receipt = job / "receipt.json"
     before = json.loads(receipt.read_bytes())
@@ -201,9 +202,9 @@ def immediate(path, confirmation):
     record = json.loads(receipt.read_bytes())
     if (marker.read_text() != job.name or not isinstance(record, dict) or record.get("sourceDigest") != source
             or record.get("account") != account or "scheduledFor" in record
-            or record.get("state") not in ("accepted", "listed")):
+            or record.get("state") != "listed"):
         raise ValueError("已尝试提交，回执不明确。请核对笔记管理，切勿重发。")
-    return "小红书已接受本次即时提交。" + ("已在笔记管理中找到笔记。" if record["state"] == "listed" else "")
+    return "小红书已接受本次即时提交，已在笔记管理中找到笔记。"
 
 
 def run(account):
@@ -308,7 +309,7 @@ def main(argv):
         elif len(argv) == 2 and argv[0] == "--run":
             run(argv[1])
         else:
-            sys.exit("Usage: inbox.py --check-now ZIP | --publish-now ZIP DAY SHA256 | --discover | --add ZIP ... | --retry NAME | --propose-title JOB | --install ACCOUNT | --prepare ACCOUNT | --run ACCOUNT")
+            sys.exit("Usage: inbox.py --check-now ZIP | --publish-now ZIP DAY TOKEN | --discover | --add ZIP ... | --retry NAME | --propose-title JOB | --install ACCOUNT | --prepare ACCOUNT | --run ACCOUNT")
 
 
 if __name__ == "__main__":

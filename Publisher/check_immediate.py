@@ -37,14 +37,13 @@ with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=str(Path(
     record = root / "投递记录.txt"
     day = "2026-12-28"
     check = ["--check-now", str(src)]
-    publish = ["--publish-now", str(src), day, digest]
     launches = []
     quota = True
     outcome = "blocked"
 
     def fake_live(cmd, **kwargs):
         if cmd[0] == str(app / "Contents/MacOS/ApxelDesk"):
-            if cmd[1:] == ["--check-publish-now", account]:
+            if cmd[1] == "--check-publish-now" and cmd[2] in (account, "SecondFixture"):
                 output = f"AVAILABLE {day}\n" if quota else f"APXEL STOP: {account} 今日已满\n"
                 return subprocess.CompletedProcess(cmd, 0 if quota else 1, stdout=output)
             assert cmd[1:] == ["--prepare-publish", str(job), account, "--classify"]
@@ -58,6 +57,8 @@ with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=str(Path(
         else:
             marker.write_text(job.name)
             saved = dict(before, state="listed")
+            if outcome == "accepted":
+                saved["state"] = "accepted"
             if outcome == "scheduled":
                 saved["scheduledFor"] = day + " 20:00"
             receipt.write_text(json.dumps(saved))
@@ -78,15 +79,20 @@ with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=str(Path(
     agent.write_bytes(plistlib.dumps(dict(config, Label="old")))
     cli(check, "账号")
     agent.write_bytes(plistlib.dumps(config))
-    assert cli(check) == f"{day} {digest}\n"
+    confirmed_day, token = cli(check).split()
+    assert confirmed_day == day and len(token) == 64
+    publish = ["--publish-now", str(src), day, token]
     assert not record.exists() and not job.exists()
+    agent.write_bytes(plistlib.dumps(dict(config, ProgramArguments=config["ProgramArguments"][:-1] + ["SecondFixture"])))
+    cli(publish, "账号")
+    agent.write_bytes(plistlib.dumps(config))
     with (jobs / "queue.lock").open() as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         cli(publish, "队列")
     quota = False
     cli(publish, "今日已满")
     quota = True
-    cli([*publish[:2], "2026-12-27", digest], "日期")
+    cli([*publish[:2], "2026-12-27", token], "日期")
     cli([*publish[:3], "0" * 64], "内容")
     queued = inbox / "renamed.zip"
     shutil.copyfile(src, queued)
@@ -109,14 +115,14 @@ with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=str(Path(
     cli(publish, "辅助功能")
     cli(["--run", account])
     assert launches == ["blocked"] and not marker.exists()
-    outcome = "scheduled"
-    cli(publish, "回执不明确")
-    marker.unlink()
-    receipt.write_text(json.dumps(before))
+    for outcome in ["scheduled", "accepted"]:
+        cli(publish, "回执不明确")
+        marker.unlink()
+        receipt.write_text(json.dumps(before))
     outcome = "listed"
     assert "已接受" in cli(publish).splitlines()[-1]
     assert "已接受" in record.read_text() and account not in record.read_text()
     cli(publish, "已有提交")
-    assert launches == ["blocked", "scheduled", "listed"]
+    assert launches == ["blocked", "scheduled", "accepted", "listed"]
     assert src.read_bytes() == held.read_bytes() and not list(inbox.iterdir())
     print("PASS mock Live, stale receipt, access failure, no replay, scheduled refusal, success and duplicate")
