@@ -9,7 +9,19 @@ struct DeskError: LocalizedError {
 final class Inference {
     static let supportsLayerStreaming = Bundle.main.object(forInfoDictionaryKey: "ApxelSupportsStreamedLayers") as? Bool == true
     private static let lowMemoryKey = "MiniCPMLowMemoryMode"
-    private(set) var lowMemoryMode = Inference.supportsLayerStreaming && UserDefaults.standard.bool(forKey: Inference.lowMemoryKey)
+    private(set) var lowMemoryMode = Inference.prefersLayerStreaming()
+
+    static func prefersLayerStreaming(defaultingTo automatic: Bool = false) -> Bool {
+        guard supportsLayerStreaming else { return false }
+        let defaults = UserDefaults.standard
+        return defaults.object(forKey: lowMemoryKey) == nil ? automatic : defaults.bool(forKey: lowMemoryKey)
+    }
+
+    static func miniCPMEnvironment(streaming: Bool) -> [String: String] {
+        var environment = ProcessInfo.processInfo.environment
+        environment["APXEL_STREAM_LAYERS"] = streaming ? "1" : nil
+        return environment
+    }
 
     func setLowMemoryMode(_ enabled: Bool) {
         guard Self.supportsLayerStreaming, response == nil, enabled != lowMemoryMode else { return }
@@ -122,9 +134,7 @@ final class Inference {
             }
             p.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
             p.arguments = ["-I", "-u", script.path] + (preload ? ["--preload"] : [])
-            var environment = ProcessInfo.processInfo.environment
-            environment["APXEL_STREAM_LAYERS"] = lowMemoryMode ? "1" : nil
-            p.environment = environment
+            p.environment = Self.miniCPMEnvironment(streaming: lowMemoryMode)
         } else {
             guard let root = Self.checkpoint else { throw DeskError("未找到本机模型，请检查 ~/Models/Qwen3-0.6B。") }
             p.executableURL = Bundle.main.executableURL!.deletingLastPathComponent().appendingPathComponent("DeskBrain")

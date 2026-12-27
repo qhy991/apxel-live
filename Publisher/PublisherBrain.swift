@@ -29,9 +29,11 @@ final class PublisherBrain {
     private struct Reply: Decodable {
         let event, model, backend, selector, text: String
         let layers, images, prefill: Int
-        let audio: Bool
+        let audio, warm: Bool
+        let run_ms, encode_ms, prefill_ms, decode_ms, generated, mlx_peak_mib: Int
     }
 
+    private let streaming = Inference.prefersLayerStreaming(defaultingTo: ProcessInfo.processInfo.physicalMemory <= 16 << 30)
     private var worker: (process: Process, input: FileHandle, output: FileHandle)?
 
     func close() {
@@ -52,6 +54,7 @@ final class PublisherBrain {
         p.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
         p.arguments = ["-p", "(version 1)(allow default)(deny network*)",
                        "/usr/bin/python3", "-I", "-u", script.path, "--publisher"]
+        p.environment = Inference.miniCPMEnvironment(streaming: streaming)
         p.standardInput = input
         p.standardOutput = output
         p.standardError = FileHandle.nullDevice
@@ -113,7 +116,12 @@ final class PublisherBrain {
     }
 
     private func record(_ reply: Reply, _ field: String, _ value: String) throws {
-        let fields: [String: Any] = ["backend": reply.backend, "layers": reply.layers, field: value]
+        let fields: [String: Any] = [
+            "backend": reply.backend, "layers": reply.layers, field: value,
+            "mode": streaming ? "streamed" : "resident", "warm": reply.warm,
+            "run_ms": reply.run_ms, "encode_ms": reply.encode_ms, "prefill_ms": reply.prefill_ms,
+            "decode_ms": reply.decode_ms, "generated": reply.generated, "mlx_peak_mib": reply.mlx_peak_mib
+        ]
         FileHandle.standardError.write(try JSONSerialization.data(withJSONObject: fields) + Data([10]))
     }
 

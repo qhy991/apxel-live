@@ -11,6 +11,8 @@ import Foundation
                                body: String(repeating: "图", count: 900))
         precondition(long.material.unicodeScalars.count == 850)
         precondition([true, false].allSatisfy { long.prompt(retry: $0).unicodeScalars.count <= 1500 })
+        precondition(article.prompt(retry: false).contains("只写一个标题"))
+        precondition(article.prompt(retry: true).contains("只写两个简短问句"))
         let batch = article.candidates(from: """
         GPT-Ada神话4天被反杀？
         SGLang性能优化研究
