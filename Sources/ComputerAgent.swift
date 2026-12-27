@@ -12,6 +12,7 @@ final class ComputerAgent {
         var pid: pid_t
         var history = [String]()
         var uncertain: String?
+        var attemptedNamedClick = false
         var steps = 0
         var quiet = 0
         var expected: String? {
@@ -64,7 +65,7 @@ final class ComputerAgent {
     func pause() {
         guard let run = current else { return }
         current = nil
-        parked = run
+        parked = run.attemptedNamedClick ? nil : run
         task?.cancel()
         task = nil
         gate = .running
@@ -184,6 +185,17 @@ final class ComputerAgent {
                 review(.action(direct,view),run.stepTitle + " · 确认按键",view.windowTitle + "\n" + direct.description(view.labels),nil)
                 return
             }
+            if run.history.isEmpty, run.uncertain == nil,
+               let click = try ComputerAction.namedClick(run.goal,in:view.controls,complete:view.controlsComplete) {
+                // The button can disappear before readback. Never re-plan or replay this one-shot click.
+                run.attemptedNamedClick = true
+                guard try await dispatch(click,view,run,confirmed:false) != nil,
+                      run.uncertain == nil, let effect = run.history.last else {
+                    throw DeskError("未确认点击结果，已停止。请核对目标窗口。")
+                }
+                finish("已核对操作",effect)
+                return
+            }
             var context = run.history
             if let uncertain = run.uncertain { context.append("\(uncertain)已发出，结果未知，禁止重复操作") }
             let goal = run.quiet == 0 && run.uncertain == nil ? run.goal : nil
@@ -263,7 +275,7 @@ final class ComputerAgent {
         run.uncertain = description
         let effect: String?
         do {
-            effect = try await desktop.agentPerform(action,in:view,confirmed:confirmed)
+            effect = try await desktop.agentPerform(action,in:view,confirmed:confirmed,requireUniqueButton:run.attemptedNamedClick)
         } catch is ComputerStale {
             try check(run)
             run.uncertain = previous

@@ -8,6 +8,12 @@ enum ComputerTarget: Equatable {
     case id(Int), point(Int,Int)
 }
 
+struct ComputerControl {
+    let title: String
+    let role: String
+    let canPressByName: Bool
+}
+
 enum ComputerAction: Equatable {
     case open(LaunchTarget), click(ComputerTarget), doubleClick(ComputerTarget), hover(ComputerTarget)
     case drag(ComputerTarget,ComputerTarget), scroll(ComputerTarget,Int), key(String), type(String)
@@ -24,6 +30,20 @@ enum ComputerAction: Equatable {
             let key = String(words.dropFirst(2)).replacingOccurrences(of:"command",with:"cmd")
             return ComputerInput.keys[key] == nil ? nil : .key(key)
         }
+    }
+
+    static func namedClick(_ goal: String, in controls: [ComputerControl], complete: Bool) throws -> Self? {
+        guard let match = goal.wholeMatch(of: #/点击 *(?:「([^「」\r\n]+)」|([\p{L}\p{N}]+))。?/#),
+              let title = match.1 ?? match.2 else { return nil }
+        let matches = controls.indices.filter { controls[$0].title == title }
+        guard let index = matches.first else { return nil }
+        guard complete else { throw DeskError("控件列表不完整，无法确认按钮名称唯一，已暂停。") }
+        guard matches.count == 1 else { throw DeskError("多个控件名为「\(title)」，请明确要点击哪一个。") }
+        let control = controls[index]
+        guard control.role == "AXButton", control.canPressByName else {
+            throw DeskError("无法确认「\(title)」是可安全点击的按钮，已暂停。")
+        }
+        return .click(.id(index + 1))
     }
 
     static func parse(_ raw: String, count: Int) throws -> Self {
