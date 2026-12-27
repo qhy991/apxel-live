@@ -2,6 +2,16 @@
 
 右键 Apxel Live 菜单栏图标或点击浮窗中的「…」，打开「小红书发布」。
 
+## 本机预览 ZIP
+
+点「本机预览 ZIP…」，选择一份图文包。菜单栏显示检查、拟题和分类进度。完成后可查看标题、正文、图片数量、群聊建议和用时。关闭预览后原 ZIP 保持不变。预览的临时草稿不会进入正式发布队列，实际发布时会单独准备。
+
+这条路径只读取本机素材。MiniCPM-o 4.5 在禁网子进程中通过 apxinf-metal 推理。它不需要登录小红书，也不会打开 Chrome 或访问 Gemini。独立预览版也可使用。命令行返回标题、图片数、话题数、AI Infra 分类和处理秒数。
+
+```sh
+"$HOME/Applications/Apxel Live.app/Contents/MacOS/ApxelDesk" --preview-zip "/绝对路径/cards.zip"
+```
+
 ## 从链接制作图文
 
 点「链接生成小红书…」，粘贴一条公开的 HTTPS 链接，选择技术解读（`xhs-tech-canvas`）或观点分享（`xhs-opinion-canvas`）。请先确认 Chrome 登录了已安装对应 Skill 的 Gemini 账号。链接和指令会发送给 Gemini，图文由 Gemini 在云端制作。不要粘贴内网地址、私密分享链接或含登录凭证的网址。
@@ -32,7 +42,7 @@ open -n -g -W "$app" --args --resume-link "$job_id"
 
 点「立即发布最新一篇」会查找「下载」中按修改时间最新的 `*_cards.zip`。找不到或最新时间并列时可手动选择。要指定其他文件，点「选择 ZIP 立即发布…」。Live 会先核对提交记录。即使当天已排满两篇，仍可立即发布其他笔记，已有排期不变。核对弹窗中的文件名，点「立即公开发布」即授权使用已配置的账号提交。取消不会入队。
 
-如果确认后账号或压缩包内容变了、已经跨日或无法核实定时开关已关闭，本次操作会停止。立即发布不会自动重试或转为定时任务。原 ZIP 留在原处。即使同一篇仍在「待核对」，也应先检查「投递记录」和小红书笔记管理，避免重复提交。
+确认后，菜单栏每秒更新当前阶段和累计用时。进度取自本次素材对应的草稿与回执，短步骤可能一闪而过。最终结果以提交标记和笔记管理回读为准。如果确认后账号或压缩包内容变了、已经跨日或无法核实定时开关已关闭，本次操作会停止。立即发布不会自动重试或转为定时任务。原 ZIP 留在原处。即使同一篇仍在「待核对」，也应先检查「投递记录」和小红书笔记管理，避免重复提交。
 
 ## 投递和排期
 
@@ -40,9 +50,13 @@ open -n -g -W "$app" --args --resume-link "$job_id"
 
 一个 ZIP 放 1 至 18 张从 01 起连续编号的 PNG 或 JPEG 卡片，首图为封面。再附一份 UTF-8 文案，可用「标题」「正文」「话题」分段。多个文本文件时请把要用的文案命名为 `copywriting.txt`。
 
-合格的作者原题和已有草稿会保留。缺少合格标题时，本机 MiniCPM-o 4.5 结合封面、原题和正文开头，分别从个人看法、具体问题和意外细节拟题。ZIP 文件名不再决定标题开头。
+正文含话题最多 1000 个 UTF-16 单元。超限时会提示实际长度，程序会保留原文并停止。请把首评备选和编辑备注放在 ZIP 外。
 
-Apxel 会把比较问句里的「能碾压」等说法改成「能超过」，再核对长度（最多 20 个 UTF-16 单元）、原文中的专名、数字和主题词。程序跳过章节名、部分夸张说法和缺少依据的亲测表述，采用第一条通过检查的标题。如果整批都没通过或模型回答过长，模型会再试一次简短问句。仍无合格标题就停止。词语匹配无法判断整句话是否属实。需要指定标题时，请在 ZIP 文案中写明。
+合格的作者原题和已有草稿会保留。缺少合格标题时，本机 MiniCPM-o 4.5 结合封面、原题和正文开头，先针对一个具体细节写一句问句。ZIP 文件名不决定标题开头。
+
+Apxel 会把比较问句里的「能碾压」「能干掉」等说法改成「能超过」，再核对长度（最多 20 个 UTF-16 单元）、原文中的专名、数字和主题词。程序跳过章节名、部分夸张说法和缺少依据的亲测表述。首轮没通过或模型回答过长时，再试两个短问句。仍无合格标题就停止。词语匹配无法判断整句话是否属实。需要指定标题时，请在 ZIP 文案中写明。
+
+拟题与分类复用一个本机模型进程。进入 Chrome 后，Apxel 根据页面控件和已确认的发布方式选择图文入口与提交按钮，不再为这两步加载模型。若无法确定唯一入口，程序会停止。点击提交前会再次读取页面并核对按钮。
 
 - 登录 Mac 后，服务在投递箱变化时启动，每分钟也检查一次。队列依次运行。Mac 需要解锁，Chrome 需要登录指定账号。处理时请勿切换窗口。Apxel 会使用并清空本次粘贴的剪贴板内容，原剪贴板不会恢复。
 - Apxel 从次日开始查找未来七天内北京时间 12:00 或 20:00 的空位，每个账号每天最多两篇。没有空位就留在投递箱。管理页只显示日期、无法与本机记录按时间匹配时，会保守地多算一次。Apxel 只能核对本机记录和管理页可见的时间，无法阻止其他设备另行发帖。
@@ -92,6 +106,10 @@ jobs="$HOME/Library/Application Support/Apxel Publisher/Jobs"
 bash build.sh
 swiftc -parse-as-library Publisher/TitleSource.swift Publisher/Tests/TitleSourceChecks.swift -o build/title-checks
 build/title-checks
+swiftc -parse-as-library Sources/Inference.swift Publisher/CalendarPlan.swift Publisher/ComposerActions.swift Publisher/Tests/ComposerActionChecks.swift -o build/action-checks
+build/action-checks
+swiftc -parse-as-library Sources/PublishingProgress.swift Publisher/Tests/PublishingProgressChecks.swift -o build/progress-checks
+build/progress-checks
 swiftc -parse-as-library Sources/Inference.swift Publisher/GeminiDownload.swift Publisher/Tests/GeminiDownloadChecks.swift -o build/download-checks
 build/download-checks
 /usr/bin/python3 -I Publisher/check_link.py
