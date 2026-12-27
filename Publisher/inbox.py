@@ -94,18 +94,28 @@ def stage(path, source, account):
     job = JOBS / ("job." + source)
     if job.is_symlink() or (JOBS / (source + ".submitted")).exists():
         raise ValueError("已提交或任务路径异常")
-    job.mkdir(mode=0o700, exist_ok=True)
-    manifest = job / "input.json"
-    if not manifest.exists():
-        subprocess.run([*EXTRACT, str(path), str(job)], check=True)
-    if json.loads(manifest.read_bytes())["sourceDigest"] != source:
-        raise ValueError("压缩包在准备期间发生变化")
-    with (job / "prepare.log").open("a") as log:
-        subprocess.run([LIVE, "--prepare-publish", str(job), account, "--classify"], stdout=log,
-                       stderr=subprocess.STDOUT, check=True)
-    info = json.loads((job / "infra.json").read_bytes())
-    record = json.loads((job / "receipt.json").read_bytes())
-    print(path.name, job.name, "images", record["images"], "infra", info["infra"], flush=True)
+    try:
+        job.mkdir(mode=0o700, exist_ok=True)
+        manifest = job / "input.json"
+        with (job / "prepare.log").open("a+", encoding="utf-8", errors="replace") as log:
+            if not manifest.exists():
+                extraction = subprocess.run([*EXTRACT, str(path), str(job)], stderr=log)
+                if extraction.returncode:
+                    raise ValueError("ZIP 解压失败，本次未提交。请检查图片编号和文案文件。")
+            if json.loads(manifest.read_bytes())["sourceDigest"] != source:
+                raise ValueError("压缩包在准备期间发生变化，本次未提交。")
+            start = log.seek(0, os.SEEK_END)
+            result = subprocess.run([LIVE, "--prepare-publish", str(job), account, "--classify"],
+                                    stdout=log, stderr=subprocess.STDOUT)
+            if result.returncode:
+                log.seek(start)
+                reason = stop_reason(log.read(), account, "请查看图文准备日志。", "PREPARE STOP: ")
+                raise ValueError("图文准备失败，本次未提交。" + reason)
+        info = json.loads((job / "infra.json").read_bytes())
+        record = json.loads((job / "receipt.json").read_bytes())
+        print(path.name, job.name, "images", record["images"], "infra", info["infra"], flush=True)
+    except (OSError, KeyError, TypeError, json.JSONDecodeError, UnicodeError):
+        raise ValueError("图文准备失败，本次未提交。请检查本机任务文件。") from None
     return job
 
 
@@ -165,10 +175,11 @@ def configured_account():
     raise ValueError("未找到匹配的 Apxel Live 发布账号，请检查后台队列配置。")
 
 
-def stop_reason(output, account, fallback):
+def stop_reason(output, account, fallback, prefix="APXEL STOP: "):
     for line in reversed(output.splitlines()):
-        if line.startswith("APXEL STOP: "):
-            return line.removeprefix("APXEL STOP: ").replace(account, "当前账号")
+        if line.startswith(prefix):
+            reason = line.removeprefix(prefix).replace(account, "当前账号")
+            return fallback if "/" in reason or "\\" in reason else reason
     return fallback
 
 
@@ -235,12 +246,12 @@ def run(account):
                 group = record.get("requestedGroup", "未关联群聊")
                 archive(path, "已排期", f'{record["scheduledFor"]} {group} {state}')
                 continue
-            last = log.read_text().splitlines()[-1:] if log.exists() else []
-            archive(path, "待核对", " ".join(last) or "请核对回执")
+            reason = stop_reason(log.read_text() if log.exists() else "", account, "请核对回执。")
+            archive(path, "待核对", reason)
             return
-        except (ValueError, OSError, KeyError, subprocess.CalledProcessError) as error:
+        except (ValueError, OSError, KeyError, TypeError, subprocess.CalledProcessError) as error:
             if path.exists():
-                archive(path, "待核对", str(error) if isinstance(error, ValueError) else "准备失败，请查看发布日志")
+                archive(path, "待核对", str(error) if type(error) is ValueError else "无法确认提交结果，请核对发布日志和笔记管理。")
             print("QUEUE STOP", type(error).__name__, flush=True)
             return
 

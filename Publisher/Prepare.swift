@@ -56,7 +56,9 @@ struct ApxelPrepare {
                 try job.save("prepared")
             }
         } catch {
-            FileHandle.standardError.write(Data(("PREPARE STOP: "+error.localizedDescription+"\n").utf8))
+            let prefix = error is DeskError ? "PREPARE STOP: " : "PREPARE ERROR: "
+            let detail = error.localizedDescription.components(separatedBy: .newlines).joined(separator: " ")
+            FileHandle.standardError.write(Data((prefix + detail + "\n").utf8))
             exit(1)
         }
     }

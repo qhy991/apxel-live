@@ -23,7 +23,11 @@ struct Draft: Codable {
         s.replacingOccurrences(of:"[话题]#", with:"").filter{!$0.isWhitespace && $0 != "\u{200b}" && $0 != "\u{feff}" && $0 != "\u{2060}"}
     }
     func validate(_ job:URL) throws -> String {
-        guard (1...18).contains(images.count), !text.isEmpty, body.utf16.count <= 1000,
+        let length = body.utf16.count, limit = 1000
+        guard length <= limit else {
+            throw DeskError("正文含话题共 \(length) 个 UTF-16 单元，上限为 \(limit)。请精简 ZIP 中的文案。")
+        }
+        guard (1...18).contains(images.count), !text.isEmpty,
               !body.contains("[话题]#"), topics.count <= 10, Set(topics).count == topics.count,
               sourceDigest.range(of:"^[a-f0-9]{64}$",options:.regularExpression) != nil else {
             throw DeskError("包内文案、话题或卡片数量不符合发布规格。")

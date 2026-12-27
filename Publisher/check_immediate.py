@@ -10,6 +10,7 @@ import runpy
 import shutil
 import subprocess
 import tempfile
+import time
 from unittest.mock import patch
 
 
@@ -40,16 +41,25 @@ with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=str(Path(
     launches = []
     records_valid = True
     outcome = "blocked"
+    prepare_error = None
 
     def fake_live(cmd, **kwargs):
+        if cmd[:2] == ["/usr/bin/python3", "-I"]:
+            assert cmd[2:] == [str(script.with_name("prepare.py")), str(src), str(job)]
+            print(f"invalid ZIP {src}", file=kwargs["stderr"])
+            return subprocess.CompletedProcess(cmd, 1)
         if cmd[0] == str(app / "Contents/MacOS/ApxelDesk"):
             if cmd[1] == "--check-publish-now" and cmd[2] in (account, "SecondFixture"):
                 output = f"AVAILABLE {day}\n" if records_valid else f"APXEL STOP: {account} 记录不完整\n"
                 return subprocess.CompletedProcess(cmd, 0 if records_valid else 1, stdout=output)
             assert cmd[1:] == ["--prepare-publish", str(job), account, "--classify"]
+            if prepare_error is not None:
+                os.write(kwargs["stdout"].fileno(), prepare_error.encode())
+                return subprocess.CompletedProcess(cmd, 1)
             return subprocess.CompletedProcess(cmd, 0)
-        assert cmd[0] == "/usr/bin/open" and cmd[cmd.index("--args")-1:] == [
-            str(app), "--args", "--publish-now", str(job), account, day]
+        expected = (["--schedule", str(job), account] if (inbox / src.name).exists()
+                    else ["--publish-now", str(job), account, day])
+        assert cmd[0] == "/usr/bin/open" and cmd[cmd.index("--args")-1:] == [str(app), "--args", *expected]
         launches.append(outcome)
         log = Path(cmd[cmd.index("--stdout")+1])
         if outcome == "blocked":
@@ -103,20 +113,35 @@ with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=str(Path(
     assert not launches and not job.exists()
     print("PASS isolated account, preflight, lock, invalid history, day, digest and queue duplicate")
 
-    held = root / "待核对" / src.name
-    held.parent.mkdir()
-    shutil.copyfile(src, held)
-    job.mkdir()
+    cli(publish, "ZIP 解压失败，本次未提交")
     before = dict(sourceDigest=digest, account=account, state="awaiting_accessibility", images=8)
     (job / "input.json").write_text(json.dumps(dict(sourceDigest=digest)))
+    prepare_error = "PREPARE STOP: 正文含话题共 1439 个 UTF-16 单元，上限为 1000。\n"
+    cli(publish, "本次未提交。正文含话题共 1439 个 UTF-16 单元，上限为 1000")
+    held = root / "待核对" / src.name
+    shutil.copyfile(src, inbox / src.name)
+    with patch("time.time", return_value=time.time() + 10):
+        cli(["--run", account])
+    assert held.is_file() and "1439" in record.read_text().splitlines()[-1]
+    for prepare_error in ("", f"PREPARE ERROR: {account} internal\n", f"PREPARE STOP: {src}\n"):
+        cli(publish, "本次未提交。请查看图文准备日志")
+    prepare_error = f"PREPARE STOP: {account} 正在处理其他任务。\n"
+    cli(publish, "当前账号 正在处理其他任务")
+    assert "1439" in (job / "prepare.log").read_text() and str(src) not in record.read_text()
+    assert not launches and not marker.exists()
+    prepare_error = None
+    print("PASS current preparation errors, queue hold, stale log, private data, no submission")
     (job / "infra.json").write_text(json.dumps(dict(infra=True)))
     receipt.write_text(json.dumps(dict(before, state="accepted")))
     cli(publish, "上次任务")
     assert not launches
     receipt.write_text(json.dumps(before))
     cli(publish, "辅助功能")
-    cli(["--run", account])
-    assert launches == ["blocked"] and not marker.exists()
+    shutil.copyfile(src, inbox / src.name)
+    with patch("time.time", return_value=time.time() + 10):
+        cli(["--run", account])
+    assert "当前账号 需要辅助功能" in record.read_text().splitlines()[-1]
+    assert launches == ["blocked", "blocked"] and not marker.exists()
     for outcome in ["scheduled", "accepted"]:
         cli(publish, "回执不明确")
         marker.unlink()
@@ -125,6 +150,6 @@ with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=str(Path(
     assert "已接受" in cli(publish).splitlines()[-1]
     assert "已接受" in record.read_text() and account not in record.read_text()
     cli(publish, "已有提交")
-    assert launches == ["blocked", "scheduled", "accepted", "listed"]
+    assert launches == ["blocked", "blocked", "scheduled", "accepted", "listed"]
     assert src.read_bytes() == held.read_bytes() and not list(inbox.iterdir())
     print("PASS mock Live, stale receipt, access failure, no replay, scheduled refusal, success and duplicate")
