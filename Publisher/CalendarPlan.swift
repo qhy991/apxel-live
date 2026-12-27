@@ -53,10 +53,8 @@ struct CalendarPlan {
         String(minute.string(from: date).prefix(10))
     }
 
-    func availableToday(now: Date = Date()) throws -> String {
-        guard try remaining(now, used: attempts()) > 0 else {
-            throw DeskError("今日两篇名额已用完，含已排期的笔记。未提交，也未自动排期。")
-        }
+    func validatedImmediateDay(now: Date = Date()) throws -> String {
+        _ = try attempts()
         return Self.day(now)
     }
 
@@ -78,8 +76,9 @@ struct CalendarPlan {
                 throw DeskError("定时发布时段已失效或已被占用。")
             }
         case .immediate(let day):
-            guard day == Self.day(now) else { throw DeskError("北京时间已跨日，请重新确认立即发布。") }
-            _ = try availableToday(now:now)
+            guard day == (try validatedImmediateDay(now: now)) else {
+                throw DeskError("北京时间已跨日，请重新确认立即发布。")
+            }
         }
     }
 
