@@ -38,14 +38,14 @@ with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=str(Path(
     day = "2026-12-28"
     check = ["--check-now", str(src)]
     launches = []
-    quota = True
+    records_valid = True
     outcome = "blocked"
 
     def fake_live(cmd, **kwargs):
         if cmd[0] == str(app / "Contents/MacOS/ApxelDesk"):
             if cmd[1] == "--check-publish-now" and cmd[2] in (account, "SecondFixture"):
-                output = f"AVAILABLE {day}\n" if quota else f"APXEL STOP: {account} 今日已满\n"
-                return subprocess.CompletedProcess(cmd, 0 if quota else 1, stdout=output)
+                output = f"AVAILABLE {day}\n" if records_valid else f"APXEL STOP: {account} 记录不完整\n"
+                return subprocess.CompletedProcess(cmd, 0 if records_valid else 1, stdout=output)
             assert cmd[1:] == ["--prepare-publish", str(job), account, "--classify"]
             return subprocess.CompletedProcess(cmd, 0)
         assert cmd[0] == "/usr/bin/open" and cmd[cmd.index("--args")-1:] == [
@@ -89,9 +89,9 @@ with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=str(Path(
     with (jobs / "queue.lock").open() as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         cli(publish, "队列")
-    quota = False
-    cli(publish, "今日已满")
-    quota = True
+    records_valid = False
+    cli(publish, "记录不完整")
+    records_valid = True
     cli([*publish[:2], "2026-12-27", token], "日期")
     cli([*publish[:3], "0" * 64], "内容")
     queued = inbox / "renamed.zip"
@@ -99,7 +99,7 @@ with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=str(Path(
     cli(publish, "待发布队列")
     queued.unlink()
     assert not launches and not job.exists()
-    print("PASS isolated account, preflight, lock, updated quota, day, digest and queue duplicate")
+    print("PASS isolated account, preflight, lock, invalid history, day, digest and queue duplicate")
 
     held = root / "待核对" / src.name
     held.parent.mkdir()

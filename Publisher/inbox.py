@@ -178,7 +178,7 @@ def immediate(path, confirmation):
     check = subprocess.run([LIVE, "--check-publish-now", account], capture_output=True, text=True)
     available = re.fullmatch(r"AVAILABLE (\d{4}-\d{2}-\d{2})", check.stdout.strip())
     if check.returncode or not available:
-        raise ValueError(stop_reason(check.stdout, account, "无法核实今日发布名额，请检查投递记录。"))
+        raise ValueError(stop_reason(check.stdout, account, "无法核实发布日期或提交记录，尚未提交。"))
     day = available[1]
     token = hashlib.sha256(f"{day}\0{account}\0{source}".encode()).hexdigest()
     if not confirmation:

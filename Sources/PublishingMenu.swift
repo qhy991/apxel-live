@@ -108,10 +108,12 @@ enum PublishingMenu {
         let confirmation = NSAlert()
         let scheduled = request == .schedule
         confirmation.messageText = scheduled ? "授权自动排期并公开发布到小红书？" : "立即公开发布到小红书？"
+        let timing = scheduled ? "从明天起自动排期，每个账号每天最多两篇。" : "现在提交，不受自动排期的每日两篇限制。"
         confirmation.informativeText = """
         \(archive.lastPathComponent)
 
-        Apxel 将使用已配置的账号自动提交，每个账号每天最多两篇。AI Infra 相关笔记会关联 Agent4Infra 群聊。
+        \(timing)
+        Apxel 将使用已配置的账号，AI Infra 相关笔记会关联 Agent4Infra 群聊。
         """
         if !scheduled { confirmation.informativeText += "\n\n提交期间请保持 Chrome 在前台。" }
         confirmation.addButton(withTitle: "取消")
