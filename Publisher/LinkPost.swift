@@ -173,7 +173,8 @@ struct LinkPreview {
     static func previewZIP(_ archive: URL, progress: (@MainActor (String) -> Void)? = nil) async throws -> ZIPPreview {
         let start = ProcessInfo.processInfo.systemUptime
         let files = FileManager.default
-        let parent = files.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let cache = try files.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        let parent = cache.appendingPathComponent("Apxel-Preview-" + UUID().uuidString, isDirectory: true)
         try files.createDirectory(at: parent, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? files.removeItem(at: parent) }
         let folder = parent.appendingPathComponent("preview", isDirectory: true)
