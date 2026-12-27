@@ -1,5 +1,7 @@
 import AppKit
 
+extension Field: GeminiNode {}
+
 @MainActor final class GeminiSession {
     private let request: LinkRequest
     private let folder: URL
@@ -27,20 +29,24 @@ import AppKit
         throw DeskError(problem)
     }
 
-    private func fresh() throws -> (Field, [Field])? {
+    private func editorPage() throws -> (Field, [Field])? {
         try chrome.guardFocus()
-        guard let (url, fields) = chrome.geminiPage(), url.lastPathComponent == "app" else { return nil }
+        guard let (url, fields) = chrome.geminiPage(), request.matchesConversation(url) else { return nil }
         if fields.contains(where: { ["Sign in","登录"].contains($0.name) && ["AXButton","AXLink"].contains($0.role) }) {
             throw DeskError("请先在 Chrome 中登录 Gemini。")
         }
         let editors = fields.filter { $0.role == "AXTextArea" && $0.enabled }
         guard editors.count == 1, let editor = editors.first else { return nil }
+        if request.conversation != nil {
+            guard GeminiTurn.canContinue(fields) else { return nil }
+            try pin(url)
+        }
         return (editor, fields)
     }
 
     private func focusEditor() async throws -> Field {
         try await wait(12, "无法确认 Gemini 输入框焦点，未发送。") {
-            guard let (editor, _) = try fresh() else { return nil }
+            guard let (editor, _) = try editorPage() else { return nil }
             if isFocused(editor) { return editor }
             try? editor.el.put("AXFocused", kCFBooleanTrue)
             if editor.el.role == "AXTextArea" && !isFocused(editor) {
@@ -63,7 +69,7 @@ import AppKit
         if trigger == "@" { try chrome.key(19, .maskShift) } else { try chrome.key(44) }
         logStep("GEMINI skill picker trigger=\(trigger)")
         try await Task.sleep(for: .seconds(1))
-        guard let (input, fields) = try fresh() else { throw DeskError("Gemini 输入区已改变。") }
+        guard let (input, fields) = try editorPage() else { throw DeskError("Gemini 输入区已改变。") }
         let options = fields.filter { f in
             f.enabled && (f.name == request.skill || f.name.hasPrefix(request.skill + ",") ||
                           f.name == "@" + request.skill || f.name == "/" + request.skill)
@@ -73,7 +79,7 @@ import AppKit
             try chrome.guardFocus()
             try? option.el.press()
             try await Task.sleep(for: .seconds(1))
-            if let (after, choices) = try fresh(),
+            if let (after, choices) = try editorPage(),
                !["/","@"].contains(Draft.normalized(after.value)),
                choices.contains(where: { $0.caption.contains(request.skill) }) {
                 skillSelected = true
@@ -92,28 +98,30 @@ import AppKit
     }
 
     private func send() async throws {
-        try chrome.openGemini()
-        let editor = try await wait(55, "找不到 Gemini 新对话输入框，请检查 Chrome 登录状态。") {
-            try fresh()?.0
+        try chrome.openGemini(request)
+        let editor = try await wait(55, "找不到指定的 Gemini 对话输入框，请检查会话和 Chrome 登录状态。") {
+            try editorPage()?.0
         }
         logStep("GEMINI ready editor=\(editor.role) chars=\(editor.value.count)")
         try await Task.sleep(for: .seconds(2))
-        try await choose()
+        if request.conversation == nil { try await choose() }
         let input = try await focusEditor()
         let before = Draft.normalized(input.value)
         guard before.isEmpty || (skillSelected && [request.skill,"/"+request.skill,"@"+request.skill].contains(before)) else {
             throw DeskError("Gemini 输入框已改变，未发送。")
         }
+        guard isFocused(input) else { throw DeskError("Gemini 输入框失去焦点，未发送。") }
         let prompt = request.prompt
         try Task.checkCancellation()
         try chrome.paste(prompt)
         let checked = try await wait(8, "无法回读 Gemini 指令，未发送。") { () -> [Field]? in
-            guard let (now, fields) = try fresh(), isFocused(now) else { return nil }
+            guard let (now, fields) = try editorPage(), isFocused(now) else { return nil }
             let content = Draft.normalized(now.value)
             let target = Draft.normalized(prompt)
             return (content == target || content == before + target) ? fields : nil
         }
         try Task.checkCancellation()
+        try chrome.guardFocus()
         logStep("GEMINI exact prompt verified")
         let stamp = folder.appendingPathComponent("send-started")
         try Data().write(to: stamp, options: .withoutOverwriting)
@@ -130,47 +138,43 @@ import AppKit
         let source: URL
     }
 
+    private func pin(_ url: URL) throws {
+        if let thread {
+            guard thread.path == url.path else { throw DeskError("Gemini 会话已切换。") }
+            return
+        }
+        let ref = folder.appendingPathComponent("thread.txt")
+        if FileManager.default.fileExists(atPath: ref.path) {
+            guard try String(contentsOf: ref, encoding: .utf8) == url.path else { throw DeskError("不是该链接的原会话。") }
+        } else {
+            try Data(url.path.utf8).write(to: ref, options: .withoutOverwriting)
+        }
+        thread = url
+        logStep("GEMINI thread matched")
+    }
+
     private func attachment() throws -> Attachment? {
-        guard let (url, fields) = chrome.geminiPage(), url.lastPathComponent != "app" else { return nil }
-        if let thread, thread.path != url.path { throw DeskError("Gemini 会话已切换，停止下载。") }
-        let copy = fields.indices.filter { ["Copy prompt","复制提示","复制提示词"].contains(fields[$0].name) }
-        guard copy.count <= 1 else { throw DeskError("此对话有其他问题，未选取附件。") }
-        guard let first = copy.first,
-              fields.prefix(first).contains(where: { $0.caption.contains(request.stem) }) else { return nil }
-        if thread == nil {
-            thread = url
-            let ref = folder.appendingPathComponent("thread.txt")
-            if FileManager.default.fileExists(atPath: ref.path) {
-                guard try String(contentsOf: ref, encoding: .utf8) == url.path else { throw DeskError("不是该链接的原会话。") }
-            } else {
-                try Data(url.path.utf8).write(to: ref, options: .withoutOverwriting)
-            }
-            logStep("GEMINI thread matched")
+        guard let (url, fields) = chrome.geminiPage() else { return nil }
+        if request.conversation != nil && !request.matchesConversation(url) {
+            throw DeskError("不是指定的 Gemini 会话，停止下载。")
         }
-        let reply = fields.dropFirst(first + 1)
-        if reply.contains(where: { ["Stop response","Stop generating","停止生成","停止回答"].contains($0.name) }) { return nil }
-        let links = reply.compactMap { item -> Attachment? in
-            guard item.role == "AXLink", let source = item.el.url,
-                  source.host == "contribution.usercontent.google.com" else { return nil }
-            let stem = item.name.replacing(#/^(?:Download|下载)\s*/#, with: "").replacing(#/(?i)\.zip$/#, with: "").trimmingCharacters(in:.whitespacesAndNewlines)
-            guard stem == request.stem || stem.hasSuffix("_cards") else { return nil }
-            return Attachment(field: item, stem: stem, source: source)
+        if thread != nil || request.conversation != nil { try pin(url) }
+        guard url.lastPathComponent != "app" else { return nil }
+        let turn = try GeminiTurn.match(fields, stem: request.stem, continuing: request.conversation != nil,
+                                        requiredSkill: skillSelected ? nil : request.skill)
+        guard turn != .awaitingPrompt else { return nil }
+        if thread == nil { try pin(url) }
+        guard case let .ready(index, stem) = turn else { return nil }
+        guard let source = fields[index].el.url, source.host == "contribution.usercontent.google.com" else {
+            throw DeskError("Gemini 附件的来源不符合要求，已停止下载。")
         }
-        guard links.count <= 1 else { throw DeskError("同一回答有多个图文包，无法自动选择。") }
-        let finished = reply.contains { ["Copy response","复制回答","复制回复"].contains($0.name) }
-        guard finished else { return nil }
-        logStep("GEMINI reply finished, attachments=\(links.count)")
-        guard let result = links.first else { throw DeskError("Gemini 已结束回答，但未提供可核对的图文 ZIP。请查看原会话。") }
-        guard !reply.contains(where: { $0.caption.contains(#/无法使用该|无法读取原文|无法访问原文|未能使用该|未使用该/#) }),
-              skillSelected || reply.contains(where: { $0.caption.contains(request.skill) }) else {
-            throw DeskError("Gemini 没有确认使用所选 Skill，已停止。")
-        }
-        return result
+        logStep("GEMINI reply finished, attachments=1")
+        return Attachment(field: fields[index], stem: stem, source: source)
     }
 
     func receive(resume: Bool, progress: (String) -> Void) async throws -> URL {
         if !resume {
-            progress("正在选择 Skill…")
+            progress(request.conversation == nil ? "正在选择 Skill…" : "正在核对指定会话…")
             try await send()
         }
         progress("Gemini 正在制作图文…")

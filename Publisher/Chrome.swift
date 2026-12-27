@@ -79,16 +79,24 @@ struct Field {
         enabled = (d["AXEnabled"] as? Bool) != false
     }
     var caption: String { [label, value, placeholder].joined(separator:" ") }
-    static func tree(_ root: AXUIElement) -> [Field] {
+    static func tree(_ root: AXUIElement, newestFirst: Bool = false) -> [Field] {
         var out = [Field]()
+        var remaining = 1500
         func visit(_ el: AXUIElement, depth: Int) {
-            guard out.count < 1500, depth < 42 else { return }
+            guard remaining > 0, depth < 42 else { return }
+            remaining -= 1
             let f = Field(el)
-            out.append(f)
+            if !newestFirst { out.append(f) }
+            defer { if newestFirst { out.append(f) } }
             if depth > 0 && ["AXWebArea","AXImage","AXStaticText","AXLink","AXTextArea","AXTextField","AXSecureTextField"].contains(f.role) { return }
-            for child in el.kids { visit(child, depth:depth+1) }
+            let children = el.kids
+            for i in children.indices {
+                guard remaining > 0 else { break }
+                visit(children[newestFirst ? children.count - 1 - i : i], depth: depth + 1)
+            }
         }
         visit(root, depth:0)
+        if newestFirst { out.reverse() }
         return out
     }
 }
@@ -190,8 +198,8 @@ struct CreatorPage {
         guard [CreatorPage.manager, CreatorPage.composer].contains(path) else { throw DeskError("Unapproved page") }
         try navigate("https://creator.xiaohongshu.com" + path)
     }
-    func openGemini() throws {
-        try navigate("https://gemini.google.com/app")
+    func openGemini(_ request: LinkRequest) throws {
+        try navigate(request.conversation ?? "https://gemini.google.com/app")
     }
     private func navigate(_ dest: String) throws {
         try key(37,.maskCommand)
@@ -210,7 +218,9 @@ struct CreatorPage {
     func geminiPage() -> (URL, [Field])? {
         guard let w = own, let root = w.find({ $0.role == "AXWebArea" }),
               let url = root.url, LinkRequest.isGeminiPage(url) else { return nil }
-        return (url, Field.tree(root))
+        let fields = Field.tree(root, newestFirst: true)
+        guard root.url == url else { return nil }
+        return (url, fields)
     }
     func page(_ paths:[String]) throws -> CreatorPage? {
         try creatorPage(allowing: { paths.contains($0.path) })
