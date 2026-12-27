@@ -4,7 +4,7 @@ use apxinf_mlx::{Array, MetalKernel, MlxDType, Stream, TemplateArg};
 use std::{
     collections::HashMap,
     fs::File,
-    io::{BufReader, Read, Seek, SeekFrom},
+    io::{BufReader, Read, Seek},
     path::Path,
     rc::Rc,
 };
@@ -182,6 +182,11 @@ impl Weights {
                 up: f.linear(&name("ffn_up"), FF, WIDTH)?,
             });
         }
+        #[cfg(feature = "mlx-file-read")]
+        eprintln!(
+            "mlx-file-read tensors={} bytes={}",
+            f.tensors_read, f.bytes_read
+        );
         Ok(Self {
             layers,
             norm,
@@ -204,6 +209,10 @@ struct Loader<'a> {
     stream: &'a Stream,
     q4: MetalKernel,
     q6: Rc<MetalKernel>,
+    #[cfg(feature = "mlx-file-read")]
+    tensors_read: usize,
+    #[cfg(feature = "mlx-file-read")]
+    bytes_read: usize,
 }
 
 impl<'a> Loader<'a> {
@@ -233,6 +242,10 @@ impl<'a> Loader<'a> {
             stream,
             q4,
             q6,
+            #[cfg(feature = "mlx-file-read")]
+            tensors_read: 0,
+            #[cfg(feature = "mlx-file-read")]
+            bytes_read: 0,
         })
     }
 
@@ -245,10 +258,10 @@ impl<'a> Loader<'a> {
             return Err(Error::Other(format!("GGUF {name} shape mismatch")));
         }
         let n: usize = shape.iter().product();
-        let bytes = match (tensor.kind, shape.len()) {
-            (0, 1) => n * 4,
-            (12, 2) => n / 256 * 144,
-            (14, 2) => n / 256 * 210,
+        let (elements, dtype) = match (tensor.kind, shape.len()) {
+            (0, 1) => (n, MlxDType::F32),
+            (12, 2) => (n / 256 * 144, MlxDType::U8),
+            (14, 2) => (n / 256 * 210, MlxDType::U8),
             _ => {
                 return Err(Error::Other(format!(
                     "GGUF unsupported {name} type {}",
@@ -260,13 +273,26 @@ impl<'a> Loader<'a> {
             .start
             .checked_add(tensor.offset)
             .ok_or(Error::Contract("GGUF offset overflow"))?;
-        self.reader.seek(SeekFrom::Start(offset))?;
-        let mut data = vec![0; bytes];
-        self.reader.read_exact(&mut data)?;
-        let raw = if tensor.kind == 0 {
-            Array::from_bytes(self.stream, shape, MlxDType::F32, &data)?
-        } else {
-            Array::from_bytes(self.stream, &[bytes], MlxDType::U8, &data)?
+        let bytes = elements * dtype.size_in_bytes();
+        #[cfg(feature = "mlx-file-read")]
+        let raw = {
+            let array = Array::from_file_at(
+                self.stream,
+                &[elements],
+                dtype,
+                self.reader.get_ref(),
+                offset,
+            )?;
+            self.tensors_read += 1;
+            self.bytes_read += bytes;
+            array
+        };
+        #[cfg(not(feature = "mlx-file-read"))]
+        let raw = {
+            self.reader.seek(std::io::SeekFrom::Start(offset))?;
+            let mut data = vec![0; bytes];
+            self.reader.read_exact(&mut data)?;
+            Array::from_bytes(self.stream, &[elements], dtype, &data)?
         };
         Ok((tensor.kind, raw))
     }

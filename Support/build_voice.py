@@ -15,8 +15,10 @@ mlx = Path(os.environ["MLX_ROOT"]) / "lib"
 bundle = Path(sys.argv[1]).resolve()
 output = bundle / "MacOS/desk-voice-engine"
 libs = bundle / "Frameworks"
-subprocess.run(["cargo","build","--lib","--release","--locked","--offline","-j","4"],
-               cwd=app / "Brain",check=True)
+cargo = ["cargo", "build", "--lib", "--release", "--locked", "--offline", "-j", "4"]
+if os.environ.get("APXEL_MLX_FILE_READ") == "1":
+    cargo.extend(["--features", "mlx-file-read"])
+subprocess.run(cargo, cwd=app / "Brain", check=True)
 flags = []
 for line in (cmake / "flags.make").read_text().splitlines():
     k, _, v = line.partition(" = ")

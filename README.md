@@ -98,6 +98,8 @@ cmake --build "$out" --target ggml-metal-lib llama-omni-cli --parallel 4
 bash build.sh
 ```
 
+要试用 MiniCPM-o 解码器的权重直读，请先确认 `Brain/apxinf` 指向提供 `apxinf_mlx::Array::from_file_at` 的版本，再运行 `APXEL_MLX_FILE_READ=1 bash build.sh`。这个构建选项只影响 GGUF 权重加载，省去每个张量的临时缓冲区和一次复制。缺少接口会编译失败，读取出错会中止加载。成功时 `desk-voice-engine` 在标准错误中输出 `mlx-file-read tensors=399 bytes=…`。默认构建仍使用原加载方式。
+
 ## 离线自检
 
 `--check-panel` 用独立的偏好设置检查展开和收起时的拖动区域、位置恢复、边缘限制、隐藏和复位。它会在当前目录导出两张面板截图。实测拖动时，可分别拖动展开窗的标题和收起窗的六点手柄，再重启应用并按 **⌃⌥J**，检查位置是否保留。
