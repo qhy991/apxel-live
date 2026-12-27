@@ -2,6 +2,26 @@
 
 右键 Apxel Live 菜单栏图标或点击浮窗中的「…」，打开「小红书发布」。
 
+## 从链接制作图文
+
+点「链接生成小红书…」，粘贴一条公开的 HTTPS 链接，选择技术解读（`xhs-tech-canvas`）或观点分享（`xhs-opinion-canvas`）。请先确认 Chrome 登录了已安装对应 Skill 的 Gemini 账号。链接和指令会发送给 Gemini，图文由 Gemini 在云端制作。不要粘贴内网地址、私密分享链接或含登录凭证的网址。
+
+- **仅生成预览** 是默认选项。检查后展示标题、正文和张数，可打开任务文件夹查看原图。独立测试版只提供这个选项。
+- **生成后自动排期公开发布** 在发送链接前确认一次。图文通过检查后，直接投递原 ZIP 到现有定时队列。投递成功后，仍需查看「投递记录」确认平台是否接受排期。
+- **生成后预览并确认立即发布** 在草稿生成后再确认。取消不会投递。
+
+发送时请保持独立的 Chrome 窗口在前台。Apxel 先尝试选择技能。未找到菜单项时会在指令中写明 Skill 名称，要求回答注明所用 Skill。页面上的名称不能独立证明 Gemini 内部运行了该技能。等候回答时可以切换应用，请勿在同一对话追加消息。出现下载提示时请切回原窗口，Chrome 需自动下载到「下载」文件夹。Apxel 只接受本轮对话里的单个匹配附件，并核对新文件的来源和名称。等候生成最多 30 分钟。选「停止链接生成」可以停止后续投递，已经发送的消息仍会保留在 Gemini。
+
+每个任务位于 `~/Apxel/链接预览/<任务编号>/`，与「待发布」隔离。链接保存在 `request.json`，已匹配的会话路径保存在 `thread.txt`。请先检查原对话再决定是否重试。以下命令只制作预览。恢复时请把原对话放在 Chrome 前台，若任务目录已有 ZIP，则直接从本机复核。恢复不会重发指令或提交笔记。
+
+```sh
+app="$HOME/Applications/Apxel Live.app"
+open -n -g -W "$app" --args --preview-link "$url" xhs-tech-canvas
+open -n -g -W "$app" --args --resume-link "$job_id"
+```
+
+上面的 `url` 为目标文章地址，`job_id` 为任务目录名。使用独立测试版时把应用名改成 `Apxel Link Test.app`。
+
 ## 立即发布
 
 点「立即发布最新一篇」会查找「下载」中按修改时间最新的 `*_cards.zip`。找不到或最新时间并列时可手动选择。要指定其他文件，点「选择 ZIP 立即发布…」。Live 会先核对提交记录。即使当天已排满两篇，仍可立即发布其他笔记，已有排期不变。核对弹窗中的文件名，点「立即公开发布」即授权使用已配置的账号提交。取消不会入队。
@@ -66,6 +86,9 @@ jobs="$HOME/Library/Application Support/Apxel Publisher/Jobs"
 bash build.sh
 swiftc -parse-as-library Publisher/TitleSource.swift Publisher/Tests/TitleSourceChecks.swift -o build/title-checks
 build/title-checks
+swiftc -parse-as-library Sources/Inference.swift Publisher/GeminiDownload.swift Publisher/Tests/GeminiDownloadChecks.swift -o build/download-checks
+build/download-checks
+/usr/bin/python3 -I Publisher/check_link.py
 /usr/bin/python3 -I Publisher/check_prepare.py
 /usr/bin/python3 -I Publisher/check_immediate.py
 ```

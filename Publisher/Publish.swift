@@ -157,7 +157,7 @@ extension CreatorPage {
 }
 
 struct ApxelPublisher {
-    @MainActor private static func authorize() throws {
+    @MainActor static func authorize() throws {
         if AXIsProcessTrusted() { return }
         let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
         _ = AXIsProcessTrustedWithOptions([key:true] as CFDictionary)

@@ -263,10 +263,20 @@ signal(SIGPIPE, SIG_IGN)
 MainActor.assumeIsolated {
     let args = Array(CommandLine.arguments.dropFirst())
     switch args.first {
+    case "--preview-link", "--resume-link":
+        let application = NSApplication.shared
+        application.setActivationPolicy(.accessory)
+        Task { @MainActor in await LinkPost.command(args) }
+        application.run()
+        return
     case "--prepare-publish":
         ApxelPrepare.run(Array(args.dropFirst()))
         return
     case "--schedule", "--publish-now", "--check-publish-now", "--revise-title", "--authorize":
+        if Bundle.main.bundleIdentifier == "com.apxel.Desk.LinkTest" && args.first != "--authorize" {
+            logStep("预览测试版不允许操作发布队列。")
+            exit(1)
+        }
         ApxelPublisher.run(args)
         return
     default: break

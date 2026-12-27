@@ -129,7 +129,7 @@ struct CreatorPage {
         return nil
     }
 
-    init() throws {
+    init(currentWindow: Bool = false) throws {
         guard AXIsProcessTrusted() else { throw DeskError("Accessibility permission is missing") }
         let bundle = "com.google.Chrome"
         guard let path = NSWorkspace.shared.urlForApplication(withBundleIdentifier:bundle) else { throw DeskError("Chrome missing") }
@@ -141,6 +141,11 @@ struct CreatorPage {
         ax = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(ax,1)
         _ = AXUIElementSetAttributeValue(ax, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+        if currentWindow {
+            guard let window = front else { throw DeskError("请打开原 Gemini 对话后恢复预览。") }
+            own = window
+            return
+        }
         let before = front
         try key(45,.maskCommand)
         let window: AXUIElement = try waitUntil(10,"Chrome did not open a dedicated window") {
@@ -183,10 +188,16 @@ struct CreatorPage {
     }
     func route(_ path:String) throws {
         guard [CreatorPage.manager, CreatorPage.composer].contains(path) else { throw DeskError("Unapproved page") }
-        let dest = "https://creator.xiaohongshu.com" + path
+        try navigate("https://creator.xiaohongshu.com" + path)
+    }
+    func openGemini() throws {
+        try navigate("https://gemini.google.com/app")
+    }
+    private func navigate(_ dest: String) throws {
         try key(37,.maskCommand)
         let bar:AXUIElement = try waitUntil(3,"Chrome address bar unavailable") {
-            guard let e = self.focused, e.role == "AXTextField", (e.string("AXDescription")+e.string("AXTitle")).contains("地址") else { return nil }
+            guard let e = self.focused, e.role == "AXTextField",
+                  (e.string("AXDescription")+e.string("AXTitle")).contains(#/(?i)地址|Address and search/#) else { return nil }
             return e
         }
         try bar.put("AXValue",(dest+" ") as CFString)
@@ -195,6 +206,11 @@ struct CreatorPage {
             throw DeskError("Address readback mismatch")
         }
         try key(36)
+    }
+    func geminiPage() -> (URL, [Field])? {
+        guard let w = own, let root = w.find({ $0.role == "AXWebArea" }),
+              let url = root.url, LinkRequest.isGeminiPage(url) else { return nil }
+        return (url, Field.tree(root))
     }
     func page(_ paths:[String]) throws -> CreatorPage? {
         try creatorPage(allowing: { paths.contains($0.path) })

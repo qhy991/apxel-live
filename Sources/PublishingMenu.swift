@@ -108,7 +108,7 @@ enum PublishingMenu {
         source.usesSingleLineMode = true
         source.widthAnchor.constraint(equalToConstant: 328).isActive = true
         let skill = NSPopUpButton()
-        for (title, name) in [("技术解读", "xhs-tech-canvas"), ("观点分享", "xhs-opinion-canvas")] {
+        for (title, name) in LinkRequest.skills {
             skill.addItem(withTitle: "\(title) · \(name)")
             skill.lastItem?.representedObject = name
         }
