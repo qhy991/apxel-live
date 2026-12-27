@@ -9,10 +9,15 @@ enum PublishingMenu {
         let icon: String
         let run: @MainActor () -> Void
     }
+    private static let canPublish = Bundle.main.bundleIdentifier == "com.apxel.Desk.Live"
     static let items = [
+        Item(title: "链接生成小红书…", icon: "link", run: generate),
+        Item(title: "停止链接生成", icon: "stop.circle", run: cancelGeneration)
+    ] + (canPublish ? [
         Item(title: "立即发布最新一篇", icon: "bolt.fill", run: publishLatest),
         Item(title: "选择 ZIP 立即发布…", icon: "paperplane", run: { start(.selected) }),
-        Item(title: "投递 ZIP 自动排期…", icon: "calendar.badge.plus", run: { start(.schedule) }),
+        Item(title: "投递 ZIP 自动排期…", icon: "calendar.badge.plus", run: { start(.schedule) })
+    ] : []) + [
         Item(title: "打开待发布文件夹", icon: "folder", run: showInbox),
         Item(title: "查看投递记录", icon: "doc.text", run: showRecords)
     ]
@@ -23,39 +28,173 @@ enum PublishingMenu {
     static func publishLatest() { start(.latest) }
 
     private static func start(_ request: Request) {
-        guard !busy else { NSSound.beep(); return }
+        guard canPublish, !busy else { NSSound.beep(); return }
         busy = true
         Task {
             defer { busy = false }
             guard let archive = await select(request) else { return }
-            do {
-                let arguments: [String]
-                if request != .schedule {
-                    (NSApp.delegate as? DeskApp)?.state.releasePublisherModel()
-                    progress("检查中…")
-                    let result = try await inbox(["--check-now", archive.path])
-                    progress("")
-                    guard let match = result.wholeMatch(of: #/([0-9]{4}-[0-9]{2}-[0-9]{2}) ([0-9a-f]{64})/#) else {
-                        throw DeskError("无法核对发布日期和文件内容，尚未提交。")
-                    }
-                    arguments = ["--publish-now", archive.path, String(match.1), String(match.2)]
-                } else {
-                    arguments = ["--add", archive.path]
-                }
-                guard confirm(archive, request) else { return }
-                progress(request == .schedule ? "投递中…" : "发布中…")
-                let result = try await inbox(arguments)
+            if request == .schedule, !confirm(archive.lastPathComponent, request) { return }
+            await submit(archive, request)
+        }
+    }
+
+    private static func submit(_ archive: URL, _ request: Request, preview: LinkPreview? = nil) async {
+        guard canPublish else { return }
+        do {
+            try preview?.verify()
+            let arguments: [String]
+            if request == .schedule {
+                arguments = ["--add", archive.path]
+            } else {
+                (NSApp.delegate as? DeskApp)?.state.releasePublisherModel()
+                progress("检查中…")
+                let result = try await inbox(["--check-now", archive.path])
                 progress("")
-                if request == .schedule {
-                    notify("已加入待发布队列", "「\(archive.lastPathComponent)」已投递。请在「投递记录」中查看小红书是否接受排期。")
-                } else {
-                    notify("小红书发布结果", result.split(whereSeparator: \.isNewline).last.map(String.init) ?? result)
+                guard let match = result.wholeMatch(of: #/([0-9]{4}-[0-9]{2}-[0-9]{2}) ([0-9a-f]{64})/#) else {
+                    throw DeskError("无法核对发布日期和文件内容，尚未提交。")
+                }
+                guard confirm(archive.lastPathComponent, request, preview: preview) else { return }
+                try preview?.verify()
+                arguments = ["--publish-now", archive.path, String(match.1), String(match.2)]
+            }
+            progress(request == .schedule ? "投递中…" : "发布中…")
+            let result = try await inbox(arguments)
+            progress("")
+            if request == .schedule {
+                notify("已加入待发布队列", "「\(archive.lastPathComponent)」已投递。请在「投递记录」中查看小红书是否接受排期。")
+            } else {
+                notify("小红书发布结果", result.split(whereSeparator: \.isNewline).last.map(String.init) ?? result)
+            }
+        } catch {
+            progress("")
+            notify(request == .schedule ? "未能确认投递成功" : "小红书立即发布", "\(archive.lastPathComponent)\n\n\(error.localizedDescription)")
+        }
+    }
+
+    private enum LinkMode: String, CaseIterable {
+        case preview = "仅生成预览"
+        case schedule = "生成后自动排期公开发布"
+        case immediate = "生成后预览并确认立即发布"
+    }
+
+    private static var generation: Task<Void, Never>?
+
+    private static func cancelGeneration() {
+        guard let generation else { NSSound.beep(); return }
+        generation.cancel()
+        progress("正在停止…")
+    }
+
+    private final class LinkField: NSTextField {
+        override func performKeyEquivalent(with event: NSEvent) -> Bool {
+            if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+               let key = event.charactersIgnoringModifiers,
+               let action = ["v":"paste:", "a":"selectAll:", "c":"copy:", "x":"cut:"][key],
+               let editor = currentEditor() {
+                return editor.tryToPerform(NSSelectorFromString(action), with: nil)
+            }
+            return super.performKeyEquivalent(with: event)
+        }
+    }
+
+    private static func generate() {
+        guard !busy else { NSSound.beep(); return }
+        NSApp.activate()
+        let alert = NSAlert()
+        alert.messageText = "链接生成小红书"
+        alert.informativeText = "Apxel 会在 Chrome 中把公开链接和图文要求发送给当前登录的 Gemini。停止生成不会撤回已发送的内容。"
+        let source = LinkField()
+        source.placeholderString = "https://…"
+        source.usesSingleLineMode = true
+        source.widthAnchor.constraint(equalToConstant: 328).isActive = true
+        let skill = NSPopUpButton()
+        for (title, name) in [("技术解读", "xhs-tech-canvas"), ("观点分享", "xhs-opinion-canvas")] {
+            skill.addItem(withTitle: "\(title) · \(name)")
+            skill.lastItem?.representedObject = name
+        }
+        let mode = NSPopUpButton()
+        for choice in canPublish ? LinkMode.allCases : [.preview] {
+            mode.addItem(withTitle: choice.rawValue)
+            mode.lastItem?.representedObject = choice
+        }
+        let grid = NSGridView(views: [
+            [NSTextField(labelWithString: "公开链接"), source],
+            [NSTextField(labelWithString: "图文风格"), skill],
+            [NSTextField(labelWithString: "生成后"), mode]
+        ])
+        grid.frame.size = grid.fittingSize
+        alert.accessoryView = grid
+        alert.window.initialFirstResponder = source
+        alert.addButton(withTitle: "继续")
+        alert.addButton(withTitle: "取消")
+        guard alert.runModal() == .alertFirstButtonReturn,
+              let name = skill.selectedItem?.representedObject as? String,
+              let choice = mode.selectedItem?.representedObject as? LinkMode else { return }
+        let url = source.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let request: LinkRequest
+        do {
+            request = try LinkRequest(url: url, skill: name)
+        } catch {
+            notify("链接不可用", error.localizedDescription)
+            return
+        }
+        if choice == .schedule, !confirm("将以下链接发送给 Gemini，生成图文后直接投递，无需再次确认。\n\(url)", .schedule) { return }
+        startLink(request, choice)
+    }
+
+    private static func startLink(_ request: LinkRequest, _ choice: LinkMode) {
+        busy = true
+        generation = Task {
+            defer { busy = false; generation = nil; progress("") }
+            do {
+                try Task.checkCancellation()
+                (NSApp.delegate as? DeskApp)?.state.releasePublisherModel()
+                let result = try await LinkPost.preview(request, progress: { progress($0) })
+                try Task.checkCancellation()
+                generation = nil
+                progress("")
+                switch choice {
+                case .preview:
+                    try result.verify()
+                    showPreview(result)
+                case .schedule: await submit(result.archive, .schedule, preview: result)
+                case .immediate: await submit(result.archive, .selected, preview: result)
                 }
             } catch {
                 progress("")
-                notify(request == .schedule ? "未能确认投递成功" : "小红书立即发布", "\(archive.lastPathComponent)\n\n\(error.localizedDescription)")
+                if Task.isCancelled {
+                    notify("已停止生成，未投递", "停止操作不会撤回已发送给 Gemini 的消息。")
+                } else {
+                    notify("图文生成未完成，未投递", error.localizedDescription)
+                }
             }
         }
+    }
+
+    private static func showPreview(_ result: LinkPreview) {
+        NSApp.activate()
+        let preview = NSAlert()
+        preview.messageText = result.draft.title
+        preview.informativeText = "共 \(result.draft.images.count) 张图，已保存在本机，未投递。"
+        preview.accessoryView = bodyView(result.draft)
+        preview.addButton(withTitle: "完成")
+        preview.addButton(withTitle: "打开图文文件夹")
+        if preview.runModal() == .alertSecondButtonReturn { open(result.folder) }
+    }
+
+    private static func bodyView(_ draft: Draft) -> NSScrollView {
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 390, height: 230))
+        scroll.hasVerticalScroller = true
+        scroll.borderType = .bezelBorder
+        let text = NSTextView(frame: NSRect(origin: .zero, size: scroll.contentSize))
+        text.isEditable = false
+        text.isVerticallyResizable = true
+        text.textContainerInset = NSSize(width: 8, height: 8)
+        text.textContainer?.widthTracksTextView = true
+        text.font = .systemFont(ofSize: 14)
+        text.string = draft.body
+        scroll.documentView = text
+        return scroll
     }
 
     private static func progress(_ message: String) {
@@ -103,19 +242,23 @@ enum PublishingMenu {
         return panel.runModal() == .OK ? panel.url : nil
     }
 
-    private static func confirm(_ archive: URL, _ request: Request) -> Bool {
+    private static func confirm(_ description: String, _ request: Request, preview: LinkPreview? = nil) -> Bool {
         NSApp.activate()
         let confirmation = NSAlert()
         let scheduled = request == .schedule
         confirmation.messageText = scheduled ? "授权自动排期并公开发布到小红书？" : "立即公开发布到小红书？"
         let timing = scheduled ? "从明天起自动排期，每个账号每天最多两篇。" : "现在提交，不受自动排期的每日两篇限制。"
         confirmation.informativeText = """
-        \(archive.lastPathComponent)
+        \(description)
 
         \(timing)
         Apxel 将使用已配置的账号，AI Infra 相关笔记会关联 Agent4Infra 群聊。
         """
         if !scheduled { confirmation.informativeText += "\n\n提交期间请保持 Chrome 在前台。" }
+        if let preview {
+            confirmation.informativeText += "\n\n\(preview.draft.title) · \(preview.draft.images.count) 张图"
+            confirmation.accessoryView = bodyView(preview.draft)
+        }
         confirmation.addButton(withTitle: "取消")
         confirmation.addButton(withTitle: scheduled ? "投递并自动排期" : "立即公开发布")
         return confirmation.runModal() == .alertSecondButtonReturn
