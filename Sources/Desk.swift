@@ -14,6 +14,15 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
     @Published var localChat = false
     @Published private(set) var computerMode = false
     @Published var directVoice = true
+    var canChangeLowMemoryMode: Bool { phase == .idle || phase == .failed }
+    var lowMemoryMode: Bool {
+        get { brain.lowMemoryMode }
+        set {
+            guard canChangeLowMemoryMode else { return }
+            objectWillChange.send()
+            brain.setLowMemoryMode(newValue)
+        }
+    }
     @Published var stopByVoice = true
     @Published var listeningForStop = false
     @Published var voicePreview: NSImage?

@@ -231,6 +231,11 @@ struct PanelView: View {
                     }
                 }
                 if !desk.localChat {
+                    if Inference.supportsLayerStreaming {
+                        Toggle("MiniCPM 低内存模式", isOn: $desk.lowMemoryMode)
+                            .disabled(!desk.canChangeLowMemoryMode)
+                            .help("关闭预加载，按需分层读取模型。重复读盘会让推理变慢。")
+                    }
                     Toggle(desk.computerMode ? "执行期间在本机听取停止或改令" : "执行期间在本机听取停止口令", isOn:$desk.stopByVoice)
                         .disabled(working || desk.phase == .review || (!desk.computerMode && !desk.directVoice))
                     Divider()

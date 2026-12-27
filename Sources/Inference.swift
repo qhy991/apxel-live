@@ -7,6 +7,17 @@ struct DeskError: LocalizedError {
 
 @MainActor
 final class Inference {
+    static let supportsLayerStreaming = Bundle.main.object(forInfoDictionaryKey: "ApxelSupportsStreamedLayers") as? Bool == true
+    private static let lowMemoryKey = "MiniCPMLowMemoryMode"
+    private(set) var lowMemoryMode = Inference.supportsLayerStreaming && UserDefaults.standard.bool(forKey: Inference.lowMemoryKey)
+
+    func setLowMemoryMode(_ enabled: Bool) {
+        guard Self.supportsLayerStreaming, response == nil, enabled != lowMemoryMode else { return }
+        if route.usesMiniCPM { cancel() }
+        lowMemoryMode = enabled
+        UserDefaults.standard.set(enabled, forKey: Self.lowMemoryKey)
+    }
+
     enum Update {
         case partial(String), done(String), failed(String)
     }
@@ -93,7 +104,7 @@ final class Inference {
     }
 
     func prepareVoice() {
-        guard response == nil else { return }
+        guard !lowMemoryMode, response == nil else { return }
         if !route.usesMiniCPM || child?.isRunning != true {
             cancel()
             route = .voice
@@ -111,6 +122,9 @@ final class Inference {
             }
             p.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
             p.arguments = ["-I", "-u", script.path] + (preload ? ["--preload"] : [])
+            var environment = ProcessInfo.processInfo.environment
+            environment["APXEL_STREAM_LAYERS"] = lowMemoryMode ? "1" : nil
+            p.environment = environment
         } else {
             guard let root = Self.checkpoint else { throw DeskError("未找到本机模型，请检查 ~/Models/Qwen3-0.6B。") }
             p.executableURL = Bundle.main.executableURL!.deletingLastPathComponent().appendingPathComponent("DeskBrain")
