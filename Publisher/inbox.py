@@ -6,20 +6,24 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
+from xml.parsers.expat import ExpatError
 
 HERE = Path(__file__).resolve().parent
 APP = HERE.parent.parent if HERE.name == "Resources" else Path.home() / "Applications/Apxel Live.app"
 EXTRACT = ["/usr/bin/python3", "-I", str(APP / "Contents/Resources/prepare.py")]
-PREPARE = [str(APP / "Contents/MacOS/ApxelDesk"), "--prepare-publish"]
+LIVE = str(APP / "Contents/MacOS/ApxelDesk")
 JOBS = Path.home() / "Library/Application Support/Apxel Publisher/Jobs"
 ROOT = Path.home() / "Apxel"
 INBOX = ROOT / "待发布"
 LABEL = "com.apxel.Desk.Publisher.Queue"
+AGENT = Path.home() / "Library/LaunchAgents" / (LABEL + ".plist")
+SERVICE = ["/usr/bin/python3", "-I", "-u", str(APP / "Contents/Resources/inbox.py"), "--run"]
 
 
 def archives(folder):
@@ -44,18 +48,23 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def add(path):
+def eligible(path):
     if path.name.startswith("."):
         raise ValueError("请先把隐藏的 ZIP 文件改成普通文件名")
     source = digest(path)
     if (JOBS / (source + ".submitted")).exists():
         raise ValueError("本素材已有提交记录")
-    dest = INBOX / path.name
-    if dest.exists():
+    if (INBOX / path.name).exists():
         raise ValueError("待发布队列中已有同名文件")
     size = path.stat().st_size
     if any(item.stat().st_size == size and digest(item) == source for item in archives(INBOX)):
         raise ValueError("本素材已在待发布队列中")
+    return source
+
+
+def add(path):
+    source = eligible(path)
+    dest = INBOX / path.name
     with tempfile.TemporaryDirectory(dir=INBOX) as temp:
         copy = Path(temp) / path.name
         shutil.copyfile(path, copy)
@@ -92,7 +101,7 @@ def stage(path, source, account):
     if json.loads(manifest.read_bytes())["sourceDigest"] != source:
         raise ValueError("压缩包在准备期间发生变化")
     with (job / "prepare.log").open("a") as log:
-        subprocess.run([*PREPARE, str(job), account, "--classify"], stdout=log,
+        subprocess.run([LIVE, "--prepare-publish", str(job), account, "--classify"], stdout=log,
                        stderr=subprocess.STDOUT, check=True)
     info = json.loads((job / "infra.json").read_bytes())
     record = json.loads((job / "receipt.json").read_bytes())
@@ -115,7 +124,7 @@ def propose_title(name):
         raise ValueError("已排期的 ZIP 与原始素材不符")
     with tempfile.TemporaryDirectory(dir=job) as temp:
         subprocess.run([*EXTRACT, str(source), temp], check=True)
-        subprocess.run([*PREPARE, str(job), record["account"], "--propose-title",
+        subprocess.run([LIVE, "--prepare-publish", str(job), record["account"], "--propose-title",
                         str(Path(temp) / "input.json")], check=True)
 
 
@@ -127,10 +136,74 @@ def archive(path, folder, message):
         dest = target / (str(time.time_ns()) + "-" + path.name)
     os.link(path, dest)
     path.unlink()
-    log = ROOT / "投递记录.txt"
-    with log.open("a", encoding="utf-8") as f:
-        print(datetime.now().isoformat(timespec="seconds"), folder, dest.name, message, file=f)
+    log_delivery(folder, dest.name, message)
     print(folder, dest.name, message, flush=True)
+
+
+def log_delivery(action, name, message):
+    with (ROOT / "投递记录.txt").open("a", encoding="utf-8") as f:
+        print(datetime.now().isoformat(timespec="seconds"), action, name, message, file=f)
+
+
+def launch(job, mode, account, *args):
+    log = job / ("session-" + str(time.time_ns()) + ".log")
+    subprocess.run(["/usr/bin/open", "-n", "-g", "-W", "--stdout", str(log),
+                    "--stderr", str(log.with_suffix(".err")), str(APP),
+                    "--args", mode, str(job), account, *args], check=True)
+    return log
+
+
+def configured_account():
+    try:
+        config = plistlib.loads(AGENT.read_bytes())
+        args = config["ProgramArguments"]
+        if (config["Label"] == LABEL and isinstance(args, list) and args[:-1] == SERVICE
+                and isinstance(args[-1], str) and args[-1].strip()):
+            return args[-1]
+    except (OSError, ValueError, KeyError, TypeError, plistlib.InvalidFileException, ExpatError):
+        pass
+    raise ValueError("未找到匹配的 Apxel Live 发布账号，请检查后台队列配置。")
+
+
+def stop_reason(output, account, fallback):
+    for line in reversed(output.splitlines()):
+        if line.startswith("APXEL STOP: "):
+            return line.removeprefix("APXEL STOP: ").replace(account, "当前账号")
+    return fallback
+
+
+def immediate(path, confirmation):
+    source = eligible(path)
+    account = configured_account()
+    check = subprocess.run([LIVE, "--check-publish-now", account], capture_output=True, text=True)
+    available = re.fullmatch(r"AVAILABLE (\d{4}-\d{2}-\d{2})", check.stdout.strip())
+    if check.returncode or not available:
+        raise ValueError(stop_reason(check.stdout, account, "无法核实今日发布名额，请检查投递记录。"))
+    day = available[1]
+    if not confirmation:
+        print(day, source)
+        return
+    if confirmation != [day, source]:
+        raise ValueError("日期或 ZIP 内容已变化，请重新确认。")
+    job = stage(path, source, account)
+    receipt = job / "receipt.json"
+    before = json.loads(receipt.read_bytes())
+    if (before["sourceDigest"] != source or before["account"] != account
+            or before["state"] in ("submitting", "accepted", "listed", "scheduled")):
+        raise ValueError("无法确认上次任务未提交，请先核对笔记管理。")
+    if digest(path) != source:
+        raise ValueError("准备期间 ZIP 已变化，请重新确认。")
+    log = launch(job, "--publish-now", account, day)
+    marker = JOBS / (source + ".submitted")
+    if not marker.exists():
+        raise ValueError(stop_reason(log.read_text() if log.exists() else "", account,
+                                     "未取得提交记录，请核对发布日志。"))
+    record = json.loads(receipt.read_bytes())
+    if (marker.read_text() != job.name or not isinstance(record, dict) or record.get("sourceDigest") != source
+            or record.get("account") != account or "scheduledFor" in record
+            or record.get("state") not in ("accepted", "listed")):
+        raise ValueError("已尝试提交，回执不明确。请核对笔记管理，切勿重发。")
+    return "小红书已接受本次即时提交。" + ("已在笔记管理中找到笔记。" if record["state"] == "listed" else "")
 
 
 def run(account):
@@ -147,10 +220,7 @@ def run(account):
             job = stage(path, source, account)
             if digest(path) != source:
                 raise ValueError("已投递压缩包发生变化")
-            log = job / ("session-" + str(time.time_ns()) + ".log")
-            subprocess.run(["/usr/bin/open", "-n", "-g", "-W", "--stdout", str(log),
-                            "--stderr", str(log.with_suffix(".err")), str(APP),
-                            "--args", "--schedule", str(job), account], check=True)
+            log = launch(job, "--schedule", account)
             record = json.loads((job / "receipt.json").read_bytes())
             state = record["state"]
             if state in ("waiting_slot", "waiting_unlock") and not marker.exists():
@@ -167,31 +237,30 @@ def run(account):
         except (ValueError, OSError, KeyError, subprocess.CalledProcessError) as error:
             if path.exists():
                 archive(path, "待核对", str(error) if isinstance(error, ValueError) else "准备失败，请查看发布日志")
-            print("QUEUE STOP", error, flush=True)
+            print("QUEUE STOP", type(error).__name__, flush=True)
             return
 
 
 def install(account):
-    agent = Path.home() / "Library/LaunchAgents" / (LABEL + ".plist")
-    agent.parent.mkdir(exist_ok=True)
+    AGENT.parent.mkdir(exist_ok=True)
     script = APP / "Contents/Resources/inbox.py"
     if not script.is_file() or not account.strip():
         raise ValueError("请先安装 Apxel Live 并指定账号")
     subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", str(APP)], check=True)
     config = dict(Label=LABEL, RunAtLoad=True, StartInterval=60, WatchPaths=[str(INBOX)],
-                  ProgramArguments=["/usr/bin/python3", "-I", "-u", str(script), "--run", account],
+                  ProgramArguments=[*SERVICE, account],
                   StandardOutPath=str(JOBS.parent / "queue.log"), StandardErrorPath=str(JOBS.parent / "queue.err"))
     domain = "gui/" + str(os.getuid())
-    if agent.exists():
-        if plistlib.loads(agent.read_bytes()) != config:
+    if AGENT.exists():
+        if plistlib.loads(AGENT.read_bytes()) != config:
             raise ValueError("已有其他队列配置")
         if subprocess.run(["/bin/launchctl", "print", domain + "/" + LABEL], stdout=subprocess.DEVNULL,
                           stderr=subprocess.DEVNULL).returncode == 0:
             return
     else:
-        with agent.open("xb") as f:
+        with AGENT.open("xb") as f:
             plistlib.dump(config, f)
-    subprocess.run(["/bin/launchctl", "bootstrap", domain, str(agent)], check=True)
+    subprocess.run(["/bin/launchctl", "bootstrap", domain, str(AGENT)], check=True)
 
 
 def main(argv):
@@ -211,7 +280,19 @@ def main(argv):
             if argv[:1] == ["--run"]:
                 return
             sys.exit("队列正在处理任务，请稍后再试。")
-        if argv[:1] == ["--add"] and len(argv) > 1:
+        if (len(argv) == 2 and argv[0] == "--check-now") or (len(argv) == 4 and argv[0] == "--publish-now"):
+            path = Path(argv[1]).absolute()
+            try:
+                result = immediate(path, argv[2:])
+            except (ValueError, OSError, KeyError, TypeError, subprocess.CalledProcessError) as error:
+                message = str(error) if type(error) is ValueError else "无法确认提交结果，请查看发布日志和笔记管理。"
+                if argv[0] == "--publish-now":
+                    log_delivery("立即发布", path.name, message)
+                sys.exit(message)
+            if result:
+                log_delivery("立即发布", path.name, result)
+                print(result)
+        elif argv[:1] == ["--add"] and len(argv) > 1:
             for filename in argv[1:]:
                 try:
                     add(Path(filename).absolute())
@@ -227,7 +308,7 @@ def main(argv):
         elif len(argv) == 2 and argv[0] == "--run":
             run(argv[1])
         else:
-            sys.exit("Usage: inbox.py --discover | --add ZIP ... | --retry NAME | --propose-title JOB | --install ACCOUNT | --prepare ACCOUNT | --run ACCOUNT")
+            sys.exit("Usage: inbox.py --check-now ZIP | --publish-now ZIP DAY SHA256 | --discover | --add ZIP ... | --retry NAME | --propose-title JOB | --install ACCOUNT | --prepare ACCOUNT | --run ACCOUNT")
 
 
 if __name__ == "__main__":
