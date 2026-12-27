@@ -212,8 +212,9 @@ struct CreatorPage {
             return p
         }
     }
-    func click(_ element: AXUIElement) throws {
+    func click(_ element: AXUIElement, beforePress: () throws -> Void = {}) throws {
         try guardFocus()
+        try beforePress()
         try element.press()
         pause(0.32)
     }

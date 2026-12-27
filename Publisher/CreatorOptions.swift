@@ -77,11 +77,14 @@ private extension CreatorPage {
 }
 
 extension CreatorPage {
-    func verifyOptions(slot: String, infra: Bool) throws {
-        guard let date = dateInput, date.value == slot else {
-            throw DeskError("定时开关或发布时间回读不一致。")
+    func verifyOptions(_ plan: Appointment) throws {
+        switch plan.time {
+        case .scheduled(let slot):
+            guard dateInput?.value == slot else { throw DeskError("定时开关或发布时间回读不一致。") }
+        case .immediate:
+            guard scheduleSwitch?.value == "0" else { throw DeskError("未确认关闭定时发布，已停止。") }
         }
-        if infra {
+        if plan.infra {
             guard groupLinked else { throw DeskError("未能核实已关联 Agent4Infra 群聊。") }
         } else {
             let panel = settings
@@ -94,7 +97,7 @@ extension CreatorPage {
 }
 
 extension CreatorChrome {
-    func configure(_ job: PublishJob, slot: String, infra: Bool) throws {
+    func configure(_ job: PublishJob, plan: Appointment) throws {
         func form() throws -> CreatorPage {
             guard let p = try page([CreatorPage.composer]), p.signedIn(job.account),
                   p.heading?.value == job.draft.title, let body = p.editor?.value,
@@ -111,9 +114,13 @@ extension CreatorChrome {
         }
 
         var current = try form()
-        do {
+        func configureTime() throws {
             guard let toggle = current.scheduleSwitch, toggle.enabled, ["0","1"].contains(toggle.value) else {
                 throw DeskError("未找到唯一的定时开关。")
+            }
+            guard case .scheduled(let slot) = plan.time else {
+                guard toggle.value == "0" else { throw DeskError("定时发布已开启，无法立即发布。") }
+                return
             }
             if toggle.value == "0" { try click(toggle.el) }
             let field = try waitUntil(5,"未找到定时日期输入框。") {
@@ -133,8 +140,11 @@ extension CreatorChrome {
             }
             current = try form()
             guard current.dateInput?.value == slot else { throw DeskError("网页未保留目标发布时间。") }
+        }
+        do {
+            try configureTime()
             logStep("OPTIONS time verified")
-            if infra && !current.groupLinked {
+            if plan.infra && !current.groupLinked {
                 func picker(_ p: CreatorPage) throws -> Field? {
                     let prompts = p.settings.filter(\.isGroupPrompt)
                     let matches = prompts.isEmpty ? p.settings.filter { groupLabels.contains($0.option) } : prompts
@@ -191,12 +201,12 @@ extension CreatorChrome {
                 guard !current.items.contains(where:{ CFEqual($0.el,choice.el) }) else {
                     throw DeskError("群聊候选列表仍展开。")
                 }
-                try current.verifyOptions(slot:slot,infra:infra)
+                try current.verifyOptions(plan)
             }
             pause(0.5)
             current = try form()
-            try current.verifyOptions(slot:slot,infra:infra)
-            logStep("OPTIONS verified group=\(infra ? infraGroup : "none")")
+            try current.verifyOptions(plan)
+            logStep("OPTIONS verified group=\(plan.infra ? infraGroup : "none")")
         } catch {
             current.logOptions("stopped")
             throw error

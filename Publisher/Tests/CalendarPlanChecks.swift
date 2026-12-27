@@ -33,40 +33,58 @@ import Foundation
         }
 
         try check(plan.next(now: morning), noon)
+        let midnight = ISO8601DateFormatter().date(from: "2026-12-25T16:00:00Z")!
+        let day = try plan.availableToday(now:midnight)
+        try check(day, "2026-12-26")
+        let instant = PublicationRequest.immediate(day:day)
+        try refused { _ = try plan.resolve(instant, now:midnight.addingTimeInterval(-1)) }
+        try refused { _ = try plan.resolve(instant, now:midnight.addingTimeInterval(86400)) }
+        try refused { _ = try plan.resolve(.immediate(day:""), now:midnight) }
+        guard try plan.resolve(.nextSlot, now:morning) == .scheduled(noon),
+              try plan.resolve(instant, now:midnight) == .immediate(day:day) else {
+            throw DeskError("发布时间与确认的方式不符。")
+        }
         try check(plan.availability(morning).dropFirst(2).first, tomorrow)
         let night = morning.addingTimeInterval(10 * 3600)
         try check(plan.availability(night).last, "2027-01-01 20:00")
         try check(plan.availability(night.addingTimeInterval(-1)).last, "2027-01-01 12:00")
-        try refused { try plan.requireAvailable(noon, now: morning.addingTimeInterval(86400)) }
+        try refused { try plan.requireAvailable(.scheduled(noon), now: morning.addingTimeInterval(86400)) }
         let full = CalendarPlan(jobs: jobs, account: "test", observed: ["2026-12-26": 2])
+        try refused { _ = try full.resolve(instant, now:midnight) }
         try check(full.next(now: morning), tomorrow)
-        try refused { try full.requireAvailable(evening, now: morning) }
+        try refused { try full.requireAvailable(.scheduled(evening), now: morning) }
         let visible = CalendarPlan(jobs: jobs, account: "test",
                                    observed: ["2026-12-26": 1], observedSlots: [evening])
         try check(visible.next(now: morning), noon)
         try check(visible.availability(morning).dropFirst().first, tomorrow)
-        try refused { try visible.requireAvailable(evening, now: morning) }
+        try refused { try visible.requireAvailable(.scheduled(evening), now: morning) }
         try attempt("a", at: noon, account: "another")
         try attempt("b", at: evening, mark: false)
         try check(plan.next(now: morning), noon)
-        try plan.requireAvailable(evening, now: morning)
+        try plan.requireAvailable(.scheduled(evening), now: morning)
         try attempt("b", at: evening)
-        try refused { try plan.requireAvailable(evening, now: morning) }
+        try check(visible.availableToday(now:midnight),day)
+        let other = CalendarPlan(jobs:jobs,account:"test",observed:[day:1],observedSlots:[noon])
+        try refused { _ = try other.resolve(instant, now:midnight) }
+        try refused { try plan.requireAvailable(.scheduled(evening), now: morning) }
         try check(visible.next(now: morning), noon)
-        try plan.requireAvailable(noon, now: morning)
+        try plan.requireAvailable(.scheduled(noon), now: morning)
         try attempt("c", at: nil)
-        try refused { try plan.requireAvailable(noon, now: morning) }
+        try refused { _ = try plan.availableToday(now:midnight) }
+        try refused { _ = try plan.resolve(instant, now:midnight) }
+        try refused { try plan.requireAvailable(.scheduled(noon), now: morning) }
         try check(plan.next(now: morning), tomorrow)
         try attempt("d", at: tomorrow)
         try check(plan.next(now: morning), "2026-12-27 20:00")
         let orphan = jobs.appendingPathComponent(String(repeating: "e", count: 64) + ".submitted")
         try Data("job.missing".utf8).write(to: orphan)
+        try refused { _ = try plan.availableToday(now:morning) }
         try refused { _ = try plan.next(now: morning) }
         try Data("job.b".utf8).write(to: orphan)
-        try refused { try plan.requireAvailable(noon, now: night.addingTimeInterval(86400)) }
+        try refused { try plan.requireAvailable(.scheduled(noon), now: night.addingTimeInterval(86400)) }
         try FileManager.default.removeItem(at: orphan)
         try attempt("f", at: "2026-02-31 12:00")
         try refused { _ = try plan.next(now: morning) }
-        print("PASS Shanghai day, tomorrow, horizon, visible slots, receipt ownership, quota recheck and uncertain submissions")
+        print("PASS immediate and scheduled timing, Shanghai midnight, horizon, visible slots, receipt ownership, quota recheck and uncertain submissions")
     }
 }

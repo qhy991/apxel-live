@@ -1,5 +1,15 @@
 import Foundation
 
+enum PublicationRequest {
+    case nextSlot
+    case immediate(day: String)
+}
+
+enum PublicationTime: Equatable {
+    case scheduled(String)
+    case immediate(day: String)
+}
+
 struct CalendarPlan {
     private static let hours = [12, 20]
     private static let calendar: Calendar = {
@@ -32,9 +42,42 @@ struct CalendarPlan {
         try availability(now).first
     }
 
-    func requireAvailable(_ slot: String, now: Date = Date()) throws {
-        guard try availability(now).contains(slot) else {
-            throw DeskError("定时发布时段已失效或已被占用。")
+    private func remaining(_ date: Date, used: [String: [String]]) -> Int {
+        let day = Self.day(date)
+        return Self.hours.count - max(used[day]?.count ?? 0, observed[day] ?? 0)
+    }
+
+    static func day(_ date: Date) -> String {
+        String(minute.string(from: date).prefix(10))
+    }
+
+    func availableToday(now: Date = Date()) throws -> String {
+        guard try remaining(now, used: attempts()) > 0 else {
+            throw DeskError("今日两篇名额已用完，含已排期的笔记。未提交，也未自动排期。")
+        }
+        return Self.day(now)
+    }
+
+    func resolve(_ request: PublicationRequest, now: Date = Date()) throws -> PublicationTime? {
+        switch request {
+        case .nextSlot:
+            return try next(now: now).map(PublicationTime.scheduled)
+        case .immediate(let day):
+            let time = PublicationTime.immediate(day:day)
+            try requireAvailable(time, now:now)
+            return time
+        }
+    }
+
+    func requireAvailable(_ time: PublicationTime, now: Date = Date()) throws {
+        switch time {
+        case .scheduled(let slot):
+            guard try availability(now).contains(slot) else {
+                throw DeskError("定时发布时段已失效或已被占用。")
+            }
+        case .immediate(let day):
+            guard day == Self.day(now) else { throw DeskError("北京时间已跨日，请重新确认立即发布。") }
+            _ = try availableToday(now:now)
         }
     }
 
@@ -42,15 +85,11 @@ struct CalendarPlan {
         let used = try attempts()
         let calendar = Self.calendar
         let today = calendar.startOfDay(for: now)
-        func remaining(_ date: Date) -> Int {
-            let day = String(Self.minute.string(from: date).prefix(10))
-            return Self.hours.count - max(used[day]?.count ?? 0, observed[day] ?? 0)
-        }
         let latest = calendar.date(byAdding: .day, value: 7, to: now)!
         var slots = [String]()
         for offset in 1...7 {
             let date = calendar.date(byAdding: .day, value: offset, to: today)!
-            var free = remaining(date)
+            var free = remaining(date, used: used)
             for hour in Self.hours where free > 0 {
                 let candidate = calendar.date(bySettingHour: hour, minute: 0, second: 0, of: date)!
                 guard candidate <= latest else { continue }
