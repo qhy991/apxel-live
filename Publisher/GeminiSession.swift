@@ -99,7 +99,7 @@ extension Field: GeminiNode {}
 
     private func send() async throws {
         try chrome.openGemini(request)
-        let editor = try await wait(55, "找不到指定的 Gemini 对话输入框，请检查会话和 Chrome 登录状态。") {
+        let editor = try await wait(request.conversation == nil ? 55 : 180, "找不到指定的 Gemini 对话输入框，请检查会话和 Chrome 登录状态。") {
             try editorPage()?.0
         }
         logStep("GEMINI ready editor=\(editor.role) chars=\(editor.value.count)")
