@@ -31,7 +31,13 @@ with TemporaryDirectory(dir=Path.cwd() / "build") as tmp:
     job = home / "Apxel/链接预览" / job_id
     job.mkdir(parents=True, mode=0o700)
     source = dict(url="https://example.org/paper", skill="xhs-tech-canvas", id=job_id)
-    (job / "request.json").write_text(json.dumps(source))
+    request = job / "request.json"
+    request.write_text(json.dumps(source))
+    queue = home / "Apxel/待发布"
+    unsent = run(live, "--resume-link", job_id)
+    assert unsent.returncode != 0 and "尚未发送" in unsent.stdout and not queue.exists(), unsent
+    assert not (job / "send-started").exists()
+    print("PASS unsent request refused before opening Chrome")
     stem = "apxel_" + job_id.lower()[:12].replace("-", "") + "_cards"
     archive = job / (stem + ".zip")
     title = "缓存命中了怎么还慢"
@@ -39,11 +45,25 @@ with TemporaryDirectory(dir=Path.cwd() / "build") as tmp:
         z.writestr("01.png", pic)
         z.writestr("copywriting.txt", "标题：" + title + "\n正文：合成素材\n话题：#测试")
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-    queue = home / "Apxel/待发布"
+    for invalid in [dict(id=str(uuid.uuid4())), dict(skill="other"), dict(url="file:///tmp/paper")]:
+        request.write_text(json.dumps(dict(source, **invalid)))
+        rejected = run(live, "--resume-link", job_id)
+        assert rejected.returncode != 0 and "PREVIEW STOP" in rejected.stdout, rejected
+        assert not (job / "input.json").exists() and not queue.exists()
+    request.write_text(json.dumps(source))
+    print("PASS invalid saved task ID, skill and URL refused before preparation")
+
+    other_id = str(uuid.uuid4()).upper()
+    other = job.parent / other_id
+    other.mkdir(mode=0o700)
+    (other / "request.json").write_text(json.dumps(dict(source, id=other_id)))
+    other_stem = "apxel_" + other_id.lower()[:12].replace("-", "") + "_cards"
+    (other / (other_stem + ".zip")).write_bytes(archive.read_bytes())
     for _ in range(2):
         preview = run(live, "--resume-link", job_id)
         assert preview.returncode == 0 and "PREVIEW ready" in preview.stdout, preview
         assert not queue.exists()
+        assert not (other / "input.json").exists() and not (other / "draft.json").exists()
         draft = json.loads((job / "draft.json").read_text())
         assert draft["sourceDigest"] == digest and draft["title"] == title
         assert json.loads((job / "receipt.json").read_text())["state"] == "prepared"

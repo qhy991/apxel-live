@@ -63,20 +63,53 @@ struct LinkPreview {
 }
 
 @MainActor enum LinkPost {
-    private static let root = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Apxel/链接预览", isDirectory: true)
+    enum Source {
+        case generate(LinkRequest)
+        case resume(UUID)
+    }
+
+    struct Saved {
+        let request: LinkRequest
+        let date: Date
+        let hasArchive: Bool
+    }
+
+    nonisolated private static let root = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Apxel/链接预览", isDirectory: true)
+
+    nonisolated private static func savedJob(_ id: UUID) throws -> Saved {
+        let folder = root.appendingPathComponent(id.uuidString, isDirectory: true)
+        let file = folder.appendingPathComponent("request.json")
+        let info = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .contentModificationDateKey])
+        guard try folder.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == false,
+              info.isRegularFile == true, info.isSymbolicLink == false,
+              let date = info.contentModificationDate else { throw DeskError("无法读取预览任务。") }
+        let request = try JSONDecoder().decode(LinkRequest.self, from: Data(contentsOf: file))
+        guard id == request.id else { throw DeskError("预览编号不匹配。") }
+        _ = try LinkRequest(url: request.url, skill: request.skill)
+        let local = FileManager.default.fileExists(atPath: folder.appendingPathComponent(request.stem + ".zip").path)
+        guard local || FileManager.default.fileExists(atPath: folder.appendingPathComponent("send-started").path)
+        else { throw DeskError("该任务尚未发送，也没有可预览的 ZIP。") }
+        return Saved(request: request, date: date, hasArchive: local)
+    }
+
+    nonisolated static func savedJobs() throws -> [Saved] {
+        guard FileManager.default.fileExists(atPath: root.path) else { return [] }
+        let names = try FileManager.default.contentsOfDirectory(atPath: root.path)
+        return names.compactMap { name -> Saved? in
+            guard let id = UUID(uuidString: name), id.uuidString == name else { return nil }
+            return try? savedJob(id)
+        }.sorted { $0.date > $1.date }
+    }
+
     static func command(_ args: [String]) async {
         do {
-            let request: LinkRequest
-            let resume = args.first == "--resume-link"
-            if resume, args.count == 2, let id = UUID(uuidString: args[1]) {
-                let file = root.appendingPathComponent(id.uuidString).appendingPathComponent("request.json")
-                request = try JSONDecoder().decode(LinkRequest.self, from: Data(contentsOf: file))
-                guard id == request.id else { throw DeskError("预览编号不匹配。") }
-                _ = try LinkRequest(url: request.url, skill: request.skill)
-            } else if !resume, (2...3).contains(args.count) {
-                request = try LinkRequest(url: args[1], skill: args.count == 3 ? args[2] : LinkRequest.skills[0].name)
+            let source: Source
+            if args.first == "--resume-link", args.count == 2, let id = UUID(uuidString: args[1]) {
+                source = .resume(id)
+            } else if args.first == "--preview-link", (2...3).contains(args.count) {
+                source = .generate(try LinkRequest(url: args[1], skill: args.count == 3 ? args[2] : LinkRequest.skills[0].name))
             } else { throw DeskError("需要公开的 HTTPS 链接或已发送的预览任务编号。") }
-            let result = try await preview(request, resume: resume, progress: { logStep("LINK " + $0) })
+            let result = try await preview(source, progress: { logStep("LINK " + $0) })
             logStep("PREVIEW ready images=\(result.draft.images.count) title=\(result.draft.title) folder=\(result.folder.path)")
             exit(0)
         } catch {
@@ -85,15 +118,21 @@ struct LinkPreview {
         }
     }
 
-    static func preview(_ request: LinkRequest, resume: Bool = false, progress: (String) -> Void) async throws -> LinkPreview {
+    static func preview(_ source: Source, progress: (String) -> Void) async throws -> LinkPreview {
         let fm = FileManager.default
-        let folder = root.appendingPathComponent(request.id.uuidString, isDirectory: true)
-        let archive = folder.appendingPathComponent(request.stem + ".zip")
         try fm.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let lock = open(root.appendingPathComponent("generation.lock").path, O_RDWR|O_CREAT|O_CLOEXEC|O_NOFOLLOW, 0o600)
         guard lock >= 0 else { throw DeskError("无法锁定链接生成任务。") }
         defer { close(lock) }
         guard flock(lock, LOCK_EX|LOCK_NB) == 0 else { throw DeskError("已有链接生成任务正在运行。") }
+        let request: LinkRequest
+        let resume: Bool
+        switch source {
+        case .generate(let new): request = new; resume = false
+        case .resume(let id): request = try savedJob(id).request; resume = true
+        }
+        let folder = root.appendingPathComponent(request.id.uuidString, isDirectory: true)
+        let archive = folder.appendingPathComponent(request.stem + ".zip")
         logStep("LINK job=\(request.id.uuidString) skill=\(request.skill)")
         if !resume {
             try fm.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])

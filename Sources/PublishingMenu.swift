@@ -12,6 +12,7 @@ enum PublishingMenu {
     private static let canPublish = Bundle.main.bundleIdentifier == "com.apxel.Desk.Live"
     static let items = [
         Item(title: "链接生成小红书…", icon: "link", run: generate),
+        Item(title: "恢复链接预览…", icon: "arrow.clockwise", run: resumePreview),
         Item(title: "停止链接生成", icon: "stop.circle", run: cancelGeneration)
     ] + (canPublish ? [
         Item(title: "立即发布最新一篇", icon: "bolt.fill", run: publishLatest),
@@ -139,26 +140,78 @@ enum PublishingMenu {
             return
         }
         if choice == .schedule, !confirm("将以下链接发送给 Gemini，生成图文后直接投递，无需再次确认。\n\(url)", .schedule) { return }
-        startLink(request, choice)
+        startLink(.generate(request), choice)
     }
 
-    private static func startLink(_ request: LinkRequest, _ choice: LinkMode) {
+    private final class ResumeAlert: NSAlert {
+        @objc func selected(_ picker: NSPopUpButton) {
+            buttons.first?.isEnabled = picker.selectedItem?.representedObject is UUID
+        }
+    }
+
+    private static func resumePreview() {
+        guard !busy else { NSSound.beep(); return }
+        busy = true
+        Task {
+            let jobs: [LinkPost.Saved]
+            do {
+                jobs = try await Task.detached { try LinkPost.savedJobs() }.value
+            } catch {
+                busy = false
+                notify("无法读取预览任务", error.localizedDescription)
+                return
+            }
+            busy = false
+            guard !jobs.isEmpty else {
+                notify("暂无可恢复的预览", "任务已发送给 Gemini 或已保存图文包后，才会出现在这里。")
+                return
+            }
+            NSApp.activate()
+            let alert = ResumeAlert()
+            alert.messageText = "恢复链接预览"
+            alert.informativeText = "本机已有 ZIP 时直接检查图文。若需继续下载，请先在 Chrome 中选中原 Gemini 对话。恢复时不会重发指令、排期或发布。"
+            let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 480, height: 26))
+            picker.autoenablesItems = false
+            picker.addItem(withTitle: "请选择一条任务")
+            picker.lastItem?.isEnabled = false
+            for job in jobs {
+                let request = job.request
+                let date = job.date.formatted(date: .numeric, time: .shortened)
+                let action = job.hasArchive ? "本机预览" : "继续下载"
+                let skill = LinkRequest.skills.first { $0.name == request.skill }?.label ?? request.skill
+                let url = String(request.url.dropFirst("https://".count))
+                picker.addItem(withTitle: "\(date) · \(action) · \(skill) · \(request.id.uuidString.prefix(8)) · \(url.prefix(60))")
+                picker.lastItem?.representedObject = request.id
+                picker.lastItem?.toolTip = request.url
+            }
+            picker.target = alert
+            picker.action = #selector(ResumeAlert.selected(_:))
+            alert.accessoryView = picker
+            alert.addButton(withTitle: "恢复预览").isEnabled = false
+            alert.addButton(withTitle: "取消")
+            guard alert.runModal() == .alertFirstButtonReturn,
+                  let id = picker.selectedItem?.representedObject as? UUID else { return }
+            startLink(.resume(id), .preview)
+        }
+    }
+
+    private static func startLink(_ source: LinkPost.Source, _ choice: LinkMode) {
         busy = true
         generation = Task {
             defer { busy = false; generation = nil; progress("") }
             do {
                 try Task.checkCancellation()
                 (NSApp.delegate as? DeskApp)?.state.releasePublisherModel()
-                let result = try await LinkPost.preview(request, progress: { progress($0) })
+                let result = try await LinkPost.preview(source, progress: { progress($0) })
                 try Task.checkCancellation()
                 generation = nil
                 progress("")
-                switch choice {
-                case .preview:
+                switch (source, choice) {
+                case (.resume, _), (_, .preview):
                     try result.verify()
                     showPreview(result)
-                case .schedule: await submit(result.archive, .schedule, preview: result)
-                case .immediate: await submit(result.archive, .selected, preview: result)
+                case (.generate, .schedule): await submit(result.archive, .schedule, preview: result)
+                case (.generate, .immediate): await submit(result.archive, .selected, preview: result)
                 }
             } catch {
                 progress("")
@@ -175,7 +228,7 @@ enum PublishingMenu {
         NSApp.activate()
         let preview = NSAlert()
         preview.messageText = result.draft.title
-        preview.informativeText = "共 \(result.draft.images.count) 张图，已保存在本机，未投递。"
+        preview.informativeText = "共 \(result.draft.images.count) 张图，已保存在本机，本次仅预览。"
         preview.accessoryView = bodyView(result.draft)
         preview.addButton(withTitle: "完成")
         preview.addButton(withTitle: "打开图文文件夹")
