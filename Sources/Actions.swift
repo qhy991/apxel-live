@@ -42,6 +42,21 @@ enum Intent {
     case draft(String, generate: Bool)
     case point(String), press(String), type(String), explain, chat
 
+    static func requestsLatestPost(_ text: String) -> Bool {
+        let phrase = text.replacing(#/[\s，,。！!]/#, with: "")
+        guard let item = phrase.firstMatch(of: #/(?:下载(?:目录|文件夹)(?:下|中|里)?的?)?最新的?(?:一|1)(?:篇|个)(?:博客|博文|笔记|小红书笔记)?/#) else { return false }
+        let before = phrase[..<item.range.lowerBound].replacing(#/^请?(?:帮我|给我)?/#, with: "")
+        let after = phrase[item.range.upperBound...]
+        if before.wholeMatch(of: #/(?:立即|立刻|马上|立马|现在)(?:发布|发送)/#) != nil {
+            return after.isEmpty || after == "到小红书"
+        }
+        if before == "把" || before == "将" {
+            return after.wholeMatch(of: #/(?:立即|立刻|马上|立马|现在)(?:发布|发送)到小红书/#) != nil
+        }
+        return before.wholeMatch(of: #/(?:立即|立刻|马上|立马|现在)(?:把|将)/#) != nil &&
+            (after == "发布到小红书" || after == "发送到小红书")
+    }
+
     static func parse(_ original: String) -> Intent {
         let separators = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "，,：:"))
         var s = original.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -240,6 +240,19 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
         phase = .idle
     }
     func shutdown() { stop(); brain.cancel() }
+    func releasePublisherModel() {
+        if phase == .idle || phase == .failed { brain.cancel() }
+    }
+
+    private func startLatestPost(_ text: String) -> Bool {
+        guard !localChat, context == nil, !watching, Intent.requestsLatestPost(text),
+              !computerMode || !computer.awaitingAnswer else { return false }
+        stop()
+        title = ""
+        message = ""
+        PublishingMenu.publishLatest()
+        return true
+    }
     func stop() {
         pointed = nil
         if computerMode && computer.active { computer.pause() }
@@ -325,6 +338,7 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
         }
         let text = hint.trimmingCharacters(in:.whitespacesAndNewlines)
         if Voice.isStop(text) { stop(); return }
+        if startLatestPost(text) { return }
         if computerMode {
             guard !text.isEmpty else { fail("电脑任务需要本机听写结果，请输入目标。"); return }
             submitComputer(text)
@@ -675,6 +689,7 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
         let query = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         prompt = ""
         if query == "停止" || query == "取消" { stop(); return }
+        if startLatestPost(query) { return }
         if computerMode { submitComputer(query); return }
         replaceTurn()
         let intent = Intent.parse(query)

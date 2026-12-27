@@ -31,6 +31,7 @@ enum PublishingMenu {
             do {
                 let arguments: [String]
                 if request != .schedule {
+                    (NSApp.delegate as? DeskApp)?.state.releasePublisherModel()
                     progress("检查中…")
                     let result = try await inbox(["--check-now", archive.path])
                     progress("")

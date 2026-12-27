@@ -38,6 +38,11 @@ extension DeskApp {
               Voice.isStop("停一下！"), ComputerAction.direct("按下 Command+F") == .key("cmd+f"),
               ComputerAction.direct("向下滚动一页") == .key("pagedown"),
               ComputerAction.direct("按下 Command+Q") == nil else { throw DeskError("动作协议或打断词错误") }
+        let publish = ["立即发布最新一篇", "请把下载目录下最新的一篇博客立即发布到小红书。", "现在把最新的1篇笔记发送到小红书"]
+        let ignore = ["不要立即发布最新一篇", "明天发布最新一篇", "如何立即发布最新一篇？", "立即发布最新一篇到微博", "打开小红书"]
+        guard publish.allSatisfy(Intent.requestsLatestPost), !ignore.contains(where: Intent.requestsLatestPost) else {
+            throw DeskError("小红书最新笔记口令识别错误")
+        }
         state.toggleComputerMode()
         state.target = "练习窗口"
         try await save("task-home")
