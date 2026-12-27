@@ -13,6 +13,9 @@ name = "desk_omni"
 path = "src/omni.rs"
 crate-type = ["staticlib"]
 
+[features]
+mlx-file-read = []
+
 [dependencies]
 apxinf-mlx = { path = "apxinf/crates/apxinf-mlx", features = ["native"] }
 apxinf-core = { path = "apxinf/crates/apxinf-core" }
