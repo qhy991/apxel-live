@@ -93,9 +93,10 @@ final class PublisherBrain {
                error["event"] == "error" || error["event"] == "limit", let message = error["text"] {
                 if error["event"] == "limit" { throw InferenceLimit() }
                 switch message {
+                case "未找到 MiniCPM-o 4.5，请检查 ~/Models/MiniCPM-o-4_5-gguf。":
+                    throw DeskError("未找到 MiniCPM-o 4.5，请检查本机模型文件。")
                 case "本机已有 MiniCPM-o 会话，请在原浮窗操作或稍后重试。",
                      "本机 MiniCPM-o 推理超时，已停止。",
-                     "未找到 MiniCPM-o 4.5，请检查 ~/Models/MiniCPM-o-4_5-gguf。",
                      "MiniCPM-o 没有返回有效结果，未执行。":
                     throw DeskError(message)
                 default: throw DeskError("本机推理失败，请检查模型文件和可用内存。")

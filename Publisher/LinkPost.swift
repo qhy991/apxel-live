@@ -203,6 +203,8 @@ struct LinkPreview {
             process.waitUntilExit()
             guard process.terminationStatus == 0 else {
                 let last = String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline).last
+                let prefix = "PREPARE STOP: "
+                if let last, last.hasPrefix(prefix) { throw DeskError(String(last.dropFirst(prefix.count))) }
                 throw DeskError("图文检查未通过。\(last ?? "请检查压缩包。")")
             }
         }

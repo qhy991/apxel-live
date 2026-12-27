@@ -236,7 +236,7 @@ enum PublishingMenu {
             do {
                 let result = try await LinkPost.previewZIP(archive, progress: progress)
                 progress("")
-                let group = result.infra ? "AI Infra，发布时会关联 \(Appointment.group) 群聊" : "其他主题，发布时不关联群聊"
+                let group = result.infra ? "AI Infra，建议关联 \(Appointment.group) 群聊" : "其他主题，建议不关联群聊"
                 NSApp.activate()
                 let preview = NSAlert()
                 preview.messageText = result.title
