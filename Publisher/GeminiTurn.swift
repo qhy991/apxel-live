@@ -11,6 +11,10 @@ enum GeminiTurn: Equatable {
     case generating
     case ready(index: Int, stem: String)
 
+    static func acknowledgement(_ skill: String) -> String {
+        "已读取原文，已使用 \(skill)"
+    }
+
     private static func isPrompt(_ item: some GeminiNode) -> Bool {
         item.role == "AXButton" && ["Copy prompt","复制提示","复制提示词"].contains(item.name)
     }
@@ -43,9 +47,16 @@ enum GeminiTurn: Equatable {
         guard let end = tail.firstIndex(where: isEnd) else { return .generating }
         guard end == tail.lastIndex(where: isEnd) else { throw DeskError("无法确认本次 Gemini 回答。") }
         let reply = tail[..<end]
-        guard !reply.contains(where: { $0.caption.contains(#/无法使用该|无法读取原文|无法访问原文|未能使用该|未使用该/#) }),
-              requiredSkill.map({ skill in reply.contains(where: { $0.caption.contains(skill) }) }) ?? true else {
-            throw DeskError("Gemini 没有确认使用所选 Skill，已停止。")
+        let text = reply.filter { $0.role == "AXStaticText" }.map(\.name).joined()
+            .filter { !$0.isWhitespace }.replacingOccurrences(of: ",", with: "，")
+        guard !text.contains(#/(?:无法|未能|没有|没能|未)(?:直接|成功|实际)?(?:读取|访问|使用|打开|获取)/#) else {
+            throw DeskError("Gemini 报告无法读取原文或使用 Skill，已停止。")
+        }
+        if let skill = requiredSkill {
+            let expected = continuing ? acknowledgement(skill).filter { !$0.isWhitespace } : skill
+            guard text.contains(expected) else {
+                throw DeskError("Gemini 未明确确认读到原文并使用所选 Skill，已停止。")
+            }
         }
         var archive: Self?
         for index in reply.indices where reply[index].role == "AXLink" {
