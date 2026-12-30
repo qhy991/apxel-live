@@ -189,7 +189,7 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate {
         return ["停止", "停一下", "停下", "取消", "别点了", "暂停", "stop"].contains(where:phrase.hasSuffix)
     }
 
-    static func changedGoal(_ text: String) -> String? {
+    nonisolated static func changedGoal(_ text: String) -> String? {
         let separators = CharacterSet.punctuationCharacters.union(.whitespacesAndNewlines)
         let phrase = text.trimmingCharacters(in:separators)
         guard let prefix = ["更改任务", "改成", "换成"].first(where: phrase.hasPrefix) else { return nil }
@@ -305,8 +305,7 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate {
     func say(_ text: String) {
         cancel()
         reader.delegate = self
-        let utterance = AVSpeechUtterance(string: text)
-        utterance.voice = AVSpeechSynthesisVoice(language: "zh-CN")
+        let utterance = LocalSpeech.utterance(text)
         reading = utterance
         reader.speak(utterance)
     }

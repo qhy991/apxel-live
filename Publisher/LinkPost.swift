@@ -67,7 +67,7 @@ struct LinkPreview {
     let folder: URL
     let archive: URL
     let draft: Draft
-    fileprivate let pin: String
+    let pin: String
 
     init(folder: URL, archive: URL) throws {
         self.folder = folder
@@ -227,8 +227,10 @@ struct LinkPreview {
         }.value
     }
 
-    nonisolated private static func prepare(_ folder: URL, _ archive: URL, classify: Bool = false,
-                                            requireTitle: Bool = false) throws -> LinkPreview {
+    nonisolated static func prepare(_ folder: URL, _ archive: URL, classify: Bool = false,
+                                    requireTitle: Bool = false, reviewTitle: String? = nil,
+                                    conversation: (MiniCPMProfile,Pipe)? = nil,
+                                    inspected: ((Draft) -> Void)? = nil) throws -> LinkPreview {
         guard let tool = Bundle.main.url(forResource: "prepare", withExtension: "py"),
               let app = Bundle.main.executableURL else { throw DeskError("未找到本机草稿检查工具。") }
         func run(_ program: URL, _ arguments: [String]) throws {
@@ -237,6 +239,7 @@ struct LinkPreview {
             process.arguments = arguments
             process.standardOutput = pipe
             process.standardError = pipe
+            if let conversation, program == app { process.standardInput = conversation.1 }
             try process.run()
             let data = pipe.fileHandleForReading.readDataToEndOfFile()
             process.waitUntilExit()
@@ -251,12 +254,24 @@ struct LinkPreview {
         if !FileManager.default.fileExists(atPath: input.path) {
             try run(URL(fileURLWithPath: "/usr/bin/python3"), ["-I", tool.path, archive.path, folder.path])
         }
+        if conversation != nil {
+            let source = try JSONDecoder().decode(Draft.self, from: Data(contentsOf:input))
+            inspected?(source)
+        }
+        if let reviewTitle {
+            guard TitleSource.wellFormed(reviewTitle) else { throw DeskError("请使用 20 字内的完整标题。") }
+            var source = try JSONDecoder().decode(Draft.self, from: Data(contentsOf:input))
+            source.title = reviewTitle
+            try JSONEncoder().encode(source).write(to:input,options:.atomic)
+        }
         let title = requireTitle ? try JSONDecoder().decode(Draft.self, from: Data(contentsOf: input)).title : nil
         if let title, !TitleSource.wellFormed(title) {
             throw DeskError("Gemini 图文包缺少合规标题，请在原会话中补充一个 20 字内的标题。")
         }
-        try run(app, ["--prepare-publish", folder.path, "Preview"] + (classify ? ["--classify"] : []))
+        let options = conversation.map { ["--conversation", $0.0.rawValue] } ?? (classify ? ["--classify"] : [])
+        try run(app, ["--prepare-publish", folder.path, "Preview"] + options)
         let preview = try LinkPreview(folder: folder, archive: archive)
+        if let reviewTitle, preview.draft.title != reviewTitle { throw DeskError("修改后的标题没有生效，已停止。") }
         if let title, preview.draft.title != title { throw DeskError("草稿标题与 Gemini 标题不一致，已停止。") }
         return preview
     }

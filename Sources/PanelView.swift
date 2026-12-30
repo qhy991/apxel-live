@@ -29,9 +29,9 @@ struct PanelView: View {
         case .listening: return "正在聆听"
         case .observing: return "正在查看"
         case .thinking: return "正在思考"
-        case .review: return "等待确认"
+        case .review: return desk.needsRecheck ? "等待核对" : (desk.guideOnly ? "只引导 · 等待你操作" : "等待确认")
         case .question: return "等待补充"
-        case .executing: return "正在执行"
+        case .executing: return desk.guideOnly ? "正在观察" : "正在执行"
         case .speaking: return "正在朗读"
         case .failed: return "未能完成"
         }
@@ -39,7 +39,11 @@ struct PanelView: View {
 
     var body: some View {
         Group {
-            if desk.expanded {
+            if let post = desk.post {
+                PostPanel(post:post)
+            } else if let native = desk.native {
+                NativePanel(desk:desk,session:native)
+            } else if desk.expanded {
                 expanded
             } else {
                 compact
@@ -147,6 +151,7 @@ struct PanelView: View {
                 }
                 .font(.system(size:12))
             }
+            if let dialogue = desk.dialogue { DialogueStrip(desk:desk,session:dialogue) }
             if hasResult { result } else { welcome }
             if desk.canResumeComputer && desk.prompt.isEmpty {
                 Button(action:desk.resumeComputer) {
@@ -202,7 +207,7 @@ struct PanelView: View {
             dragHandle
             if !desk.localChat {
                 Button(action:desk.toggleComputerMode) {
-                    Label("电脑任务", systemImage:"cursorarrow.motionlines")
+                    Label(desk.guideOnly ? "只引导" : "电脑任务", systemImage:desk.guideOnly ? "map" : "cursorarrow.motionlines")
                         .font(.system(size:12,weight:.semibold))
                         .padding(.horizontal,9)
                         .frame(height:28)
@@ -212,15 +217,18 @@ struct PanelView: View {
                 .accessibilityValue(desk.computerMode ? "已开启" : "已关闭")
                 .help(desk.computerMode ? "退出电脑任务并清除进度" : "连续观察和操作前台窗口")
             }
-            icon(desk.speak ? "speaker.wave.2.fill" : "speaker.slash",
+            if desk.dialogue == nil {
+                icon(desk.speak ? "speaker.wave.2.fill" : "speaker.slash",
                  desk.speak ? "关闭自动朗读" : "开启自动朗读",
                  color: desk.speak ? Ink.mint : Ink.muted) { desk.speak.toggle() }
+            }
             Menu {
                 Menu("小红书发布", systemImage: "paperplane") {
                     ForEach(PublishingMenu.items, id: \.title) { entry in
                         Button(entry.title, systemImage: entry.icon, action: entry.run)
                     }
                 }
+                .disabled(desk.guideOnly || desk.dialogue != nil)
                 Divider()
                 if !desk.computerMode {
                     Button(desk.watching ? "停止跟随窗口" : "跟随目标窗口", systemImage: "rectangle.dashed.badge.record", action: desk.toggleWatch)
@@ -231,16 +239,25 @@ struct PanelView: View {
                     }
                 }
                 if !desk.localChat {
-                    if Inference.supportsLayerStreaming {
+                    Menu("本机模型 · \(desk.miniProfile.name)") {
+                        ForEach(MiniCPMProfile.allCases, id: \.self) { profile in
+                            Button(profile.label, systemImage: desk.miniProfile == profile ? "checkmark" : "cpu") {
+                                desk.selectProfile(profile)
+                            }
+                        }
+                    }
+                    .disabled(!desk.canSelectProfile)
+                    .help("用于电脑操作、看图、语音和新的发布推理。结束任务后可切换或重新检查。")
+                    if desk.miniProfile == .v45 && Inference.supportsLayerStreaming {
                         Toggle("MiniCPM 低内存模式", isOn: $desk.lowMemoryMode)
                             .disabled(!desk.canChangeLowMemoryMode)
                             .help("关闭预加载，按需分层读取模型。重复读盘会让推理变慢。")
                     }
                     Toggle(desk.computerMode ? "执行期间在本机听取停止或改令" : "执行期间在本机听取停止口令", isOn:$desk.stopByVoice)
-                        .disabled(working || desk.phase == .review || (!desk.computerMode && !desk.directVoice))
+                        .disabled(working || desk.phase == .review || desk.dialogue != nil || (!desk.computerMode && !desk.directVoice))
                     Divider()
                 }
-                Button(desk.localChat ? "切到 MiniCPM-o 4.5 操作电脑" : "切到本机 Qwen3 问答", action: desk.switchMode)
+                Button(desk.localChat ? "切到 \(desk.miniProfile.name) 操作电脑" : "切到本机 Qwen3 问答", action: desk.switchMode)
                     .disabled(working || desk.phase == .review || desk.phase == .question)
                 Button("清空对话", systemImage: "trash", action: desk.clear)
                     .disabled(working || desk.phase == .review)
@@ -261,6 +278,8 @@ struct PanelView: View {
     }
 
     private var voiceHint: String {
+        if desk.dialogue != nil { return "直接说出目标。播报结束后说「确认执行」，也可以说「改成…」。" }
+        if desk.guideOnly { return "说出或输入目标。每次只看一步提示，自己动手，再点「重新观察」。" }
         if desk.computerMode {
             return desk.holdShortcutAvailable ? "按住 ⌃⌥空格本机听写，或输入目标。确认后分步执行。" : "点麦克风本机听写，或输入目标。确认后分步执行。"
         }
@@ -365,18 +384,20 @@ struct PanelView: View {
                 .frame(maxHeight: desk.voicePreview == nil ? 186 : 102)
             }
             if desk.phase == .review {
+                let reviewID = desk.reviewID
                 HStack(spacing: 8) {
-                    Text("等待确认").foregroundStyle(tint).font(.system(size: 12))
+                    Text(desk.guideOnly ? "由你操作" : phaseName).foregroundStyle(tint).font(.system(size: 12))
                     Spacer()
                     stop
-                    Button(action: desk.confirm) {
-                        Label(desk.reviewLabel, systemImage: "checkmark")
+                    Button { desk.confirm(review:reviewID) } label: {
+                        Label(desk.reviewLabel, systemImage: desk.needsRecheck ? "arrow.clockwise" : (desk.guideOnly ? "eye" : "checkmark"))
                             .font(.system(size: 13, weight: .semibold))
                             .padding(.horizontal, 13).frame(height: 32)
                     }
+                    .id(reviewID)
                     .buttonStyle(DeskButton(.primary))
                     .disabled(!desk.prompt.isEmpty)
-                    .help("仅确认上方预览。修改指令后请按回车重新提交。")
+                    .help(desk.guideOnly ? "只读取目标窗口，不代替你操作。" : "仅确认上方预览。修改指令后请按回车重新提交。")
                 }
             }
         }
@@ -450,7 +471,33 @@ struct PanelView: View {
             .frame(minHeight: 25)
             HStack(spacing: 4) {
                 Group {
-                    if !desk.computerMode {
+                    if desk.computerMode {
+                        if desk.dialogue == nil && !desk.guideOnly {
+                            Button { desk.prepareDialogue()?.start() } label: {
+                                Text("连续对话").fixedSize()
+                                    .font(.system(size:12,weight:.medium)).foregroundStyle(Ink.mint)
+                                    .padding(.horizontal,8).frame(height:28)
+                            }
+                            .buttonStyle(DeskButton(.chip))
+                            .disabled(desk.phase == .question || !desk.prompt.isEmpty)
+                            .help("开启本机麦克风和语音反馈。五分钟无指令自动结束。")
+                            if desk.miniProfile == .v55 {
+                                Button { desk.prepareNative()?.start() } label: { Text("原生双工").fixedSize().padding(.horizontal,7).frame(height:28) }
+                                    .font(.system(size:12,weight:.medium))
+                                    .foregroundStyle(Ink.aqua)
+                                    .buttonStyle(DeskButton(.chip))
+                                    .disabled(!desk.canBeginNative)
+                                    .help("实验功能。模型就绪后开麦，5.5 直接听和说，不会执行操作。")
+                            }
+                        }
+                        Toggle("只引导", isOn:$desk.guideOnly)
+                            .fixedSize()
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                            .disabled(desk.phase == .question || desk.dialogue != nil)
+                            .help("只给出下一步提示。切换时清除已暂停的任务。")
+                        Divider().frame(height:14).padding(.horizontal,4)
+                    } else {
                         icon("viewfinder", "框选屏幕区域", action: desk.capture)
                         icon("photo", "添加本地图片", action: desk.attach)
                         icon("list.bullet.rectangle", desk.access ? "查看当前窗口控件" : "需要先授权辅助功能",
@@ -460,7 +507,7 @@ struct PanelView: View {
                     }
                     Button(action: desk.retarget) {
                         HStack(spacing: 5) {
-                            Image(systemName: "macwindow")
+                            if !desk.computerMode { Image(systemName:"macwindow") }
                             Text(verbatim: desk.target).lineLimit(1).truncationMode(.middle)
                             Image(systemName: "arrow.clockwise").font(.system(size: 10))
                         }
@@ -473,7 +520,7 @@ struct PanelView: View {
                 }
                 .disabled(working || desk.phase == .review)
                 Spacer(minLength: 3)
-                microphone
+                if desk.dialogue == nil { microphone }
                 Button(action: desk.send) {
                     Image(systemName: "arrow.up")
                         .font(.system(size: 16, weight: .bold))
@@ -651,5 +698,194 @@ private struct VoiceRibbon: View {
                 }
             }
         }
+    }
+}
+
+private struct PostPanel: View {
+    @ObservedObject var post: PostConversation
+
+    var status: String {
+        switch post.phase {
+        case .preparing: return "准备图文"
+        case .paused: return "已暂停"
+        case .review: return "等你核对"
+        case .submitting: return "正在发布"
+        case .ended: return "本次结果"
+        }
+    }
+
+    var body: some View {
+        VStack(alignment:.leading,spacing:12) {
+            HStack(spacing:9) {
+                HStack(spacing:9) {
+                    Mark()
+                    VStack(alignment:.leading,spacing:3) {
+                        Text(post.rehearsal ? "小红书 · 语音演练" : "小红书 · 立即公开发布")
+                            .font(.system(size:16,weight:.semibold))
+                        Text(verbatim:post.archive?.lastPathComponent ?? "查找最新图文包")
+                            .lineLimit(1).truncationMode(.middle).font(.caption).foregroundStyle(Ink.muted)
+                    }
+                    Spacer(minLength:0)
+                }.overlay { PanelDragArea() }
+                if post.editable {
+                    Button(action:post.toggleAudio) {
+                        Label(post.listening ? "聆听中" : (post.spoken ? "关闭语音" : "开启语音"),
+                              systemImage:post.listening ? "waveform" : "mic.slash")
+                            .font(.system(size:12)).padding(.horizontal,9).frame(height:30)
+                            .foregroundStyle(post.listening ? Ink.mint : Ink.muted)
+                    }.buttonStyle(DeskButton(.chip))
+                }
+            }
+            if let review = post.preview {
+                let draft = review.preview.draft
+                HStack(alignment:.top,spacing:12) {
+                    if let cover = NSImage(contentsOfFile:draft.images[0]) {
+                        Image(nsImage:cover).resizable().scaledToFit().frame(width:78,height:104)
+                            .clipShape(RoundedRectangle(cornerRadius:6))
+                    }
+                    VStack(alignment:.leading,spacing:6) {
+                        Text(verbatim:draft.title).font(.system(size:16,weight:.semibold)).textSelection(.enabled)
+                        Text("\(draft.images.count) 张图   ·   \(draft.topics.count) 个话题   ·   \(review.infra ? Appointment.group : "不关联群聊")")
+                            .font(.caption).foregroundStyle(Ink.mint)
+                        ScrollView {
+                            Text(verbatim:draft.body).font(.system(size:12)).foregroundStyle(Ink.muted)
+                                .frame(maxWidth:.infinity,alignment:.leading).textSelection(.enabled)
+                        }.frame(height:60)
+                    }
+                }.padding(10).background(.white.opacity(0.055),in:RoundedRectangle(cornerRadius:12))
+            }
+            HStack(spacing:9) {
+                if post.phase == .preparing || post.phase == .submitting { ProgressView().controlSize(.small) }
+                Text(status).fontWeight(.medium).foregroundStyle(Ink.mint)
+                Text(verbatim:post.message).frame(maxWidth:.infinity,alignment:.leading).fixedSize(horizontal:false,vertical:true)
+            }
+            if post.editable {
+                if !post.audioNotice.isEmpty { Text(verbatim:post.audioNotice).foregroundStyle(Ink.gold) }
+                if !post.partial.isEmpty { Text(verbatim:"听到「\(post.partial)」").foregroundStyle(Ink.aqua).lineLimit(2) }
+                HStack {
+                    TextField("标题改成…   /   标题里加上 MiniCPM",text:$post.input)
+                        .textFieldStyle(.plain).onSubmit(post.sendInput)
+                    Button("应用",action:post.sendInput).disabled(post.input.isEmpty || !post.partial.isEmpty).buttonStyle(.plain).foregroundStyle(Ink.mint)
+                }.padding(11).background(.white.opacity(0.075),in:RoundedRectangle(cornerRadius:10))
+                if let code = post.readyCode, post.listening {
+                    Text(verbatim:"播报结束后，说「确认发布 \(code.first!) \(code.last!)」或点下方按钮。")
+                        .foregroundStyle(Ink.gold).font(.system(size:12))
+                } else {
+                    Text(post.rehearsal ? "仅在本机演练，不会发送。" : "确认后交给 Chrome 执行，届时无法撤回。")
+                        .foregroundStyle(Ink.muted).font(.system(size:12))
+                }
+            }
+            if post.phase != .submitting {
+                HStack(spacing:9) {
+                    Button(action:post.close) { Text(post.editable ? "取消" : "完成").padding(.horizontal,14).frame(height:34) }
+                        .buttonStyle(DeskButton(.chip))
+                    Spacer()
+                    if post.editable {
+                        Button { post.receive(post.phase == .paused ? "继续" : "暂停",final:true) } label: {
+                            Text(post.phase == .paused ? "继续" : "暂停").padding(.horizontal,14).frame(height:34)
+                        }.buttonStyle(DeskButton(.chip)).disabled(!post.partial.isEmpty)
+                        if let code = post.readyCode {
+                            Button { post.confirm(code) } label: {
+                                Text(post.rehearsal ? "完成演练" : "立即公开发布").fontWeight(.semibold).padding(.horizontal,16).frame(height:34)
+                            }.buttonStyle(DeskButton(.primary))
+                        }
+                    }
+                }
+            }
+        }
+        .padding(18)
+        .onReceive(post.objectWillChange) { _ in (NSApp.delegate as? DeskApp)?.scheduleLayout() }
+    }
+}
+
+@MainActor private struct DialogueStrip: View {
+    @ObservedObject var desk: Desk
+    @ObservedObject var session: ComputerDialogue
+
+    var body: some View {
+        HStack(spacing:10) {
+            Image(systemName:"waveform.circle.fill")
+                .font(.system(size:23))
+                .foregroundStyle(Ink.mint)
+            VStack(alignment:.leading,spacing:4) {
+                Text(session.listening ? "本机聆听中 · 语音反馈已开启" : "正在开启麦克风…")
+                    .font(.system(size:13,weight:.semibold))
+                Text(session.partial.isEmpty
+                        ? (desk.canConfirmByVoice ? "听完后说「确认执行」或「改成…」" : "说「停一下」暂停，或「结束对话」关麦")
+                        : session.partial)
+                    .lineLimit(1).truncationMode(.head)
+                    .font(.system(size:12)).foregroundStyle(Ink.muted)
+            }
+            Spacer()
+            Button { desk.endDialogue("已关闭麦克风，后续操作已暂停。") } label: {
+                Label("结束",systemImage:"mic.slash.fill")
+                    .padding(.horizontal,10).frame(height:28)
+            }
+            .buttonStyle(DeskButton(.chip))
+            .accessibilityLabel("关闭连续对话并暂停任务")
+        }
+        .padding(11)
+        .background(Ink.mint.opacity(0.08),in:RoundedRectangle(cornerRadius:13))
+    }
+}
+
+private struct NativePanel: View {
+    @ObservedObject var desk: Desk
+    @ObservedObject var session: NativeDialogue
+
+    private var status: String {
+        switch session.phase {
+        case .loading: return "正在加载本机模型，就绪后开启麦克风…"
+        case .listening: return "正在听 · 可以说话"
+        case .speaking: return "正在回答 · 仍在聆听"
+        case .cutting: return "已停止播放，正在清除这次回复…"
+        case .ended(let message): return message
+        }
+    }
+
+    var body: some View {
+        VStack(alignment:.leading,spacing:14) {
+            HStack(spacing:8) {
+                Image(systemName:"waveform.circle.fill").font(.system(size:22)).foregroundStyle(Ink.mint)
+                Text("MiniCPM-o 5.5").fontWeight(.semibold)
+                Text("原生双工 · 实验").foregroundStyle(Ink.muted)
+                Spacer()
+                Label(session.active ? "麦克风已开" : "麦克风已关",systemImage:session.active ? "mic.fill" : "mic.slash")
+                    .font(.system(size:12)).foregroundStyle(session.active ? Ink.mint : Ink.muted)
+            }
+            HStack(spacing:10) {
+                if session.phase == .loading || session.phase == .cutting { ProgressView().controlSize(.small) }
+                Text(verbatim:status).fixedSize(horizontal:false,vertical:true)
+                Spacer(minLength:0)
+                if session.active {
+                    ProgressView(value:min(1,session.level*10)).progressViewStyle(.linear).tint(Ink.mint).frame(width:65)
+                }
+            }
+            if !session.answer.isEmpty {
+                Text(verbatim:session.answer).font(.system(size:15)).lineLimit(5).textSelection(.enabled)
+                    .frame(maxWidth:.infinity,alignment:.leading).padding(12)
+                    .background(.white.opacity(0.06),in:RoundedRectangle(cornerRadius:10))
+            }
+            if session.active {
+                HStack {
+                    Text(session.latency.map { String(format:"上一秒录音用时 %.1f 秒",Double($0)/1000) } ?? "等待首次模型返回")
+                    Spacer()
+                    Text("待处理 \(session.buffered) 秒")
+                }.font(.system(size:12).monospacedDigit()).foregroundStyle(Ink.aqua)
+            }
+            Text("本机听说，最长 5 分钟。小内存 Mac 可能明显延迟。回答不会操作电脑。")
+                .font(.system(size:12)).foregroundStyle(Ink.muted).fixedSize(horizontal:false,vertical:true)
+            HStack(spacing:8) {
+                Button(action:session.interrupt) { Text("打断").padding(.horizontal,12).frame(height:32) }
+                    .disabled(session.phase != .speaking)
+                    .buttonStyle(DeskButton(.chip))
+                Button(action:desk.draftNativeAnswer) { Text("转为电脑任务草稿").padding(.horizontal,12).frame(height:32) }
+                    .disabled(session.draft == nil).buttonStyle(DeskButton(.chip))
+                Spacer()
+                Button(action:desk.stop) { Text("结束").padding(.horizontal,16).frame(height:32) }.buttonStyle(DeskButton(.primary))
+            }
+        }
+        .padding(18)
+        .onReceive(session.objectWillChange) { _ in (NSApp.delegate as? DeskApp)?.scheduleLayout() }
     }
 }

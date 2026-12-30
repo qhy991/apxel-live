@@ -13,6 +13,21 @@ swiftc -swift-version 5 -target arm64-apple-macosx14.0 -O -warnings-as-errors So
 cp Brain/target/release/DeskBrain "$base/MacOS/"
 cp Support/Info.plist "$base/"
 /usr/bin/python3 Support/build_voice.py "$base"
+if [[ -n "${APXEL_OMNI55_ROOT:-}" ]]; then
+    root="$APXEL_OMNI55_ROOT"
+    if [[ "$(git -C "$root/src" rev-parse HEAD)" != 0f7114f0cbe46ae487f6befe2ccd38afaff20ff2 ]]; then
+        echo "Expected OpenBMB/llama.cpp-omni 0f7114f in $root/src" >&2
+        exit 1
+    fi
+    cmake -S Support/Omni55 -B "$root/apxel" -DCMAKE_BUILD_TYPE=Release -DOMNI_ROOT="$root/src"
+    cmake --build "$root/apxel" --target desk-omni55 -j 3
+    install -m 755 "$root/apxel/desk-omni55" "$base/MacOS/desk-omni55"
+    bash Support/make_guide.sh "$base/Resources/duplex-ref.wav"
+    cp "$root/src/LICENSE" "$base/Resources/LICENSE-omni55"
+    codesign -f -s - "$base/MacOS/desk-omni55"
+else
+    rm -f "$base/Resources/duplex-ref.wav" "$base/MacOS/desk-omni55" "$base/Resources/LICENSE-omni55"
+fi
 cp Support/voice.py Publisher/inbox.py Publisher/prepare.py "$base/Resources/"
 cp "$HOME/Research/minicpm-o/build/bin/default.metallib" "$base/Resources/"
 ln -sfn ../Resources/default.metallib "$base/MacOS/default.metallib"

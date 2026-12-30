@@ -11,6 +11,7 @@ enum PublishingMenu {
     }
     static let canPublish = Bundle.main.bundleIdentifier == "com.apxel.Desk.Live"
     static let items = [
+        Item(title: "语音发布演练…", icon: "waveform", run: rehearse),
         Item(title: "本机预览 ZIP…", icon: "doc.text.magnifyingglass", run: previewZIP),
         Item(title: "链接生成小红书…", icon: "link", run: generate),
         Item(title: "恢复链接预览…", icon: "arrow.clockwise", run: resumePreview),
@@ -28,6 +29,20 @@ enum PublishingMenu {
     private static var busy = false
 
     static func publishLatest() { start(.latest) }
+
+    private static func rehearse() {
+        guard !busy, let owner = NSApp.delegate as? DeskApp, owner.state.canSelectProfile,
+              !owner.state.guideOnly, let archive = chooseZIP("练习语音改标题与确认。只在本机预览，不会发布。",prompt:"开始演练") else { return }
+        owner.state.beginPost(archive:archive, spoken:true)
+    }
+
+    static func reserveConversation() -> Bool {
+        guard !busy else { return false }
+        busy = true
+        return true
+    }
+
+    static func endConversation() { busy = false }
 
     private static func start(_ request: Request) {
         guard canPublish, !busy else { NSSound.beep(); return }
@@ -357,7 +372,7 @@ enum PublishingMenu {
         return confirmation.runModal() == .alertSecondButtonReturn
     }
 
-    private nonisolated static func inbox(_ arguments: [String]) async throws -> String {
+    nonisolated static func inbox(_ arguments: [String]) async throws -> String {
         guard let script = Bundle.main.url(forResource: "inbox", withExtension: "py") else {
             throw DeskError("未找到小红书发布脚本 inbox.py。")
         }

@@ -4,6 +4,9 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
 @MainActor final class Desk: ObservableObject {
     static let panelTitle = "Apxel Live · 本机"
     @Published var phase: Phase = .idle
+    @Published private(set) var post: PostConversation?
+    @Published private(set) var dialogue: ComputerDialogue?
+    @Published private(set) var native: NativeDialogue?
     @Published var prompt = ""
     @Published private(set) var interruptedCommand: String?
     private var activeCommand: String?
@@ -12,9 +15,35 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
     @Published var target = "未选择应用"
     var model: String { localChat ? "Qwen3 · 本机问答" : visionStatus }
     @Published var localChat = false
-    @Published private(set) var computerMode = false
+    private enum ComputerMode { case off, execute, guide }
+    @Published private var computerModeSetting = ComputerMode.off
+    var computerMode: Bool { computerModeSetting != .off }
+    var guideOnly: Bool {
+        get { computerModeSetting == .guide }
+        set {
+            guard computerMode, newValue != guideOnly, phase == .idle || phase == .failed else { return }
+            setComputerMode(newValue ? .guide : .execute)
+        }
+    }
     @Published var directVoice = true
-    var canChangeLowMemoryMode: Bool { phase == .idle || phase == .failed }
+    var canChangeLowMemoryMode: Bool { native == nil && (phase == .idle || phase == .failed) }
+    var miniProfile: MiniCPMProfile { brain.profile }
+    var canSelectProfile: Bool {
+        dialogue == nil && canChangeLowMemoryMode && !watching && (!computerMode || (!computer.active && !computer.resumable))
+    }
+    func selectProfile(_ next: MiniCPMProfile) {
+        guard canSelectProfile else { return }
+        do {
+            try brain.selectProfile(next)
+            phase = .idle
+            title = next.label
+            message = next == .v55
+                ? "5.5 文件检查通过。按需加载，内存较小时每一步可能需要一分钟以上。按 Esc 可停止。"
+                : "已选择 4.5，下次推理使用 apxinf-metal。"
+        } catch {
+            fail("\(error.localizedDescription)\n当前选择仍为 \(miniProfile.name)。")
+        }
+    }
     var lowMemoryMode: Bool {
         get { brain.lowMemoryMode }
         set {
@@ -36,7 +65,10 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
     var canResumeComputer: Bool { computerMode && computer.resumable && (phase == .idle || phase == .failed) }
     var reviewLabel: String {
         switch plan {
+        case .postPreview: return "进入发布预览"
+        case .computer where guideOnly: return computer.showingHint ? "重新观察" : "开始引导"
         case .consult, .analyze: return "本机推理"
+        case .recheck: return "重新核对"
         default: return "确认执行"
         }
     }
@@ -47,9 +79,9 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
     @Published var access = false
     @Published var listeningLevel: Double = 0
     @Published var focusTick = 0
-    var canSend: Bool { !prompt.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && phase != .listening && phase != .observing }
+    var canSend: Bool { native == nil && !prompt.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && phase != .listening && phase != .observing }
     @Published var watching = false
-    private let visionStatus = "MiniCPM-o 4.5 · apxinf-metal"
+    private var visionStatus: String { miniProfile.label }
     weak var panel: NSPanel?
     private let desktop = Desktop()
     private let brain = Inference()
@@ -67,11 +99,17 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
     private var choices = [DeskItem]()
     private var pointed: (item: DeskItem, expires: Date)?
     private enum Plan {
-        case computer
+        case computer, postPreview
+        case choosingButton(focusLost: Bool), recheck(DeskItem)
         case consult(MiniTask), calculate(Calculation)
         case launch(LaunchTarget, String?), draft(String), manipulate(DeskItem, String?), analyze(Data, String)
     }
     private var plan: Plan?
+    private(set) var reviewID = UUID()
+    var needsRecheck: Bool {
+        if case .recheck = plan { return true }
+        return false
+    }
     private var validUntil: Date = .distantPast
     private var windowPID: pid_t? { tracked?.processIdentifier }
     private var workingPID: pid_t?
@@ -91,6 +129,7 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
                     return
                 }
                 self.phase = .idle
+                if self.startLatestPost(text,spoken:true) { self.prompt = ""; return }
                 self.send()
             }
         }
@@ -110,13 +149,34 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
         access = desktop.trusted
         if app != tracked {
             pointed = nil
+            computer.forgetAnswer()
+            if let dialogue, phase != .executing {
+                if phase == .review || phase == .question {
+                    pauseForSpeech()
+                    dialogue.transition("前台应用改变，任务已暂停。")
+                } else { dialogue.transition() }
+            }
             if let pid = recording?.pid, pid != app.processIdentifier {
                 stop()
                 fail("录音过程中切换了应用，已丢弃本次录音。")
             }
             if watching { endWatch() }
-            if case .manipulate = plan { stop(); fail("前台应用已切换，请重新选择目标。") }
-            if workingPID != nil && workingPID != app.processIdentifier { stop() }
+            if let pid = workingPID, pid != app.processIdentifier {
+                switch plan {
+                case .choosingButton:
+                    voice.endStopMonitor()
+                    desktop.clearHighlight()
+                    plan = .choosingButton(focusLost:true)
+                    message = "已切换应用，正在完成本机识别。返回原窗口后需重新核对。"
+                case .manipulate(let item, nil) where item.canPress:
+                    pauseButton(item)
+                case .recheck: break
+                case .manipulate:
+                    stop()
+                    fail("前台应用已切换，请重新选择目标。")
+                default: stop()
+                }
+            }
             suggestions = []; choices = []
             tracked = app
             target = app.localizedName ?? "当前窗口"
@@ -127,8 +187,16 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
         if let front = NSWorkspace.shared.frontmostApplication { frontChanged(front) }
     }
     func permission() { desktop.askPermission(); access = desktop.trusted }
-    func toggleSize() { expanded.toggle(); if expanded { focusTick += 1 } }
-    func hide() { if phase != .idle || watching { stop() }; panel?.orderOut(nil) }
+    func toggleSize() {
+        if expanded && (dialogue != nil || native != nil) { stop() }
+        expanded.toggle()
+        if expanded { focusTick += 1 }
+    }
+    func hide() {
+        if let post { post.suspendForHide() }
+        else if phase != .idle || watching || dialogue != nil || native != nil { stop() }
+        panel?.orderOut(nil)
+    }
     func quit() { NSApp.terminate(nil) }
     func clear() {
         stop()
@@ -145,11 +213,94 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
 
     func toggleComputerMode() {
         guard !localChat, phase == .idle || phase == .failed else { return }
+        setComputerMode(computerMode ? .off : .execute)
+    }
+
+    private func setComputerMode(_ mode: ComputerMode) {
         let draft = prompt
         clear()
         prompt = draft
-        computerMode.toggle()
+        computerModeSetting = mode
         retarget()
+    }
+
+    var dialogueTurn: ComputerDialogue.Turn {
+        .init(pid:NSWorkspace.shared.frontmostApplication?.processIdentifier,phase:phase,review:reviewID)
+    }
+
+    var canConfirmByVoice: Bool {
+        guard dialogue != nil, !guideOnly, phase == .review, case .computer = plan,
+              let goal = computer.reviewGoal else { return false }
+        return goal.count <= 65 && !goal.contains(where: \.isNewline)
+    }
+
+    var canBeginNative: Bool {
+        miniProfile == .v55 && canSelectProfile && computerMode && !guideOnly && !localChat &&
+            post == nil && prompt.isEmpty && interruptedCommand == nil
+    }
+
+    func prepareNative() -> NativeDialogue? {
+        guard canBeginNative else { return nil }
+        resetTurn()
+        brain.cancel()
+        let session = NativeDialogue()
+        native = session
+        expanded = true
+        return session
+    }
+
+    func draftNativeAnswer() {
+        guard let session = native, let text = session.draft else { return }
+        stop()
+        prompt = text
+        focusTick += 1
+        title = "电脑任务草稿"
+        message = "这是模型的回答。请先核对或改写目标，再按回车查看操作预览。"
+    }
+
+    func prepareDialogue() -> ComputerDialogue? {
+        guard native == nil, computerMode, !guideOnly, dialogue == nil, post == nil, prompt.isEmpty,
+              phase == .idle || phase == .failed else { return nil }
+        voice.cancel()
+        retarget()
+        let session = ComputerDialogue(self)
+        dialogue = session
+        expanded = true
+        return session
+    }
+
+    func endDialogue(_ notice: String) {
+        guard dialogue != nil else { return }
+        stop()
+        title = "连续对话已结束"
+        message = notice
+    }
+
+    func pauseForSpeech() {
+        if computer.active { computer.pause() }
+        resetTurn()
+        title = canResumeComputer ? "电脑任务已暂停" : "已停止"
+    }
+
+    func cancelSpokenTask() {
+        computer.clear()
+        title = "已取消后续操作"
+    }
+
+    func replaceSpokenTask(_ goal: String) {
+        computer.clear()
+        submitSpokenTask(goal)
+    }
+
+    func submitSpokenTask(_ goal: String) {
+        guard dialogue != nil else { return }
+        if Intent.requestsLatestPost(goal), !computer.awaitingAnswer {
+            computer.clear()
+            review(.postPreview,"准备最新一篇小红书？","点击后结束连续对话，打开最新图文包的发布预览。公开发布还需要单独确认。")
+            dialogue?.transition("请点击进入发布预览。公开发布还需要单独确认。")
+            return
+        }
+        submitComputer(goal)
     }
 
     func resumeComputer() {
@@ -174,11 +325,11 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
         }
         if answer {
             panel?.resignKey()
-            computer.answer(query)
+            computer.answer(query,reviewFirst:dialogue != nil)
         } else if canResumeComputer && ["继续", "继续任务", "恢复任务"].contains(phrase) {
             resumeComputer()
         } else {
-            computer.start(query, pid:pid)
+            computer.start(query, pid:pid, guideOnly:guideOnly)
         }
     }
 
@@ -186,13 +337,20 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
         guard computerMode else { return }
         voicePreview = nil
         switch event {
-        case let .status(heading, detail):
+        case let .status(heading, detail, planning):
             title = heading
             message = detail
             phase = .executing
-            listenForStop()
+            if let dialogue {
+                if planning { dialogue.progress(heading) }
+            } else { listenForStop() }
         case let .review(heading, detail, preview):
             review(.computer, heading, detail)
+            if let dialogue {
+                if canConfirmByVoice, let goal = computer.reviewGoal {
+                    dialogue.transition("准备\(goal)。请核对目标，听完后再确认。")
+                } else { dialogue.transition("这一步需要你查看预览，点按钮确认。") }
+            }
             voicePreview = preview
             expanded = true
         case .question(let question):
@@ -200,6 +358,8 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
             title = "需要补充信息"
             message = question
             phase = .question
+            reviewID = UUID()
+            dialogue?.transition(question)
             expanded = true
             panel?.makeKeyAndOrderFront(nil)
             focusTick += 1
@@ -248,21 +408,43 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
         message = ""
         phase = .idle
     }
-    func shutdown() { stop(); brain.cancel() }
+    func shutdown() { post?.shutdown(); stop(); brain.cancel() }
     func releasePublisherModel() {
         if phase == .idle || phase == .failed { brain.cancel() }
     }
 
-    private func startLatestPost(_ text: String) -> Bool {
-        guard !localChat, context == nil, !watching, Intent.requestsLatestPost(text),
-              !computerMode || !computer.awaitingAnswer else { return false }
+    func beginPost(archive: URL? = nil, spoken: Bool, wav: Data? = nil) {
+        guard post == nil, native == nil, !guideOnly else { return }
+        guard PublishingMenu.reserveConversation() else { fail("另一个发布任务正在进行。"); return }
         stop()
-        title = ""
-        message = ""
-        PublishingMenu.publishLatest()
+        brain.cancel()
+        let session = PostConversation(rehearsal:archive, spoken:spoken)
+        post = session
+        expanded = true
+        if !CommandLine.arguments.contains("--check-voice-post") { (NSApp.delegate as? DeskApp)?.show() }
+        session.onClose = { [weak self, weak session] in
+            guard let self, self.post === session else { return }
+            self.post = nil
+            PublishingMenu.endConversation()
+        }
+        session.begin(wav:wav)
+    }
+
+    private func startLatestPost(_ text: String, spoken: Bool = false, wav: Data? = nil) -> Bool {
+        guard !guideOnly, !localChat, context == nil, !watching, Intent.requestsLatestPost(text),
+              !computerMode || !computer.awaitingAnswer else { return false }
+        beginPost(spoken:spoken, wav:wav)
         return true
     }
     func stop() {
+        if let post { post.close(); return }
+        native?.stop()
+        native = nil
+        if let session = dialogue {
+            dialogue = nil
+            session.stop()
+            computer.forgetAnswer()
+        }
         pointed = nil
         if computerMode && computer.active { computer.pause() }
         if recordingByHold { brain.cancel() }
@@ -272,8 +454,8 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
         resetTurn()
         endWatch()
         if canResumeComputer {
-            title = "电脑任务已暂停"
-            message = "已执行的操作会保留。继续前会重新核对目标窗口。"
+            title = guideOnly ? "引导已暂停" : "电脑任务已暂停"
+            message = guideOnly ? "继续前会重新核对目标窗口。" : "已执行的操作会保留。继续前会重新核对目标窗口。"
             return
         }
         title = wasExecuting ? "已停止后续步骤，请核对目标窗口" : "已停止"
@@ -289,21 +471,26 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
         message = text
         plan = nil
         workingPID = nil
+        dialogue?.transition("未能完成。" + text)
     }
     private func finish(_ heading: String, _ text: String) {
         voice.endStopMonitor()
+        plan = nil
         workingPID = nil
         title = heading
         message = text
         phase = .idle
-        if speak && !text.isEmpty { phase = .speaking; voice.say(text) }
+        if let dialogue { dialogue.transition(heading + "。" + text) }
+        else if speak && !text.isEmpty { phase = .speaking; voice.say(text) }
     }
     func microphone() {
+        guard dialogue == nil else { return }
         if phase == .listening { voice.finish(); return }
         startRecording(.button)
     }
 
     func beginHold() {
+        guard post == nil, native == nil, dialogue == nil else { return }
         guard recordingDirectly || computerMode, phase != .listening, phase != .observing, picker == nil, prompt.isEmpty else { return }
         startRecording(.shortcut)
     }
@@ -347,7 +534,7 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
         }
         let text = hint.trimmingCharacters(in:.whitespacesAndNewlines)
         if Voice.isStop(text) { stop(); return }
-        if startLatestPost(text) { return }
+        if startLatestPost(text, spoken:true, wav:wav.isEmpty ? nil : wav) { return }
         if computerMode {
             guard !text.isEmpty else { fail("电脑任务需要本机听写结果，请输入目标。"); return }
             submitComputer(text)
@@ -388,10 +575,11 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
         voice.monitorStop({ [weak self] in self?.stop() }, change:change)
     }
 
-    private func review(_ action: Plan, _ heading: String, _ detail: String) {
+    private func review(_ action: Plan, _ heading: String, _ detail: String, until expiry: Date? = nil) {
         voice.endStopMonitor()
         plan = action
-        validUntil = Date().addingTimeInterval(60)
+        reviewID = UUID()
+        validUntil = expiry ?? Date().addingTimeInterval(60)
         suggestions = []
         choices = []
         title = heading
@@ -399,17 +587,53 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
         phase = .review
     }
 
-    func confirm() {
+    private func pauseButton(_ item: DeskItem) {
+        desktop.clearHighlight()
+        let app = item.application.localizedName ?? "原应用"
+        review(.recheck(item), "已暂停 · 点击「\(item.title)」",
+               "请切回\(app)的原窗口，点「重新核对」。确认前不会点击。",
+               until:phase == .review ? validUntil : nil)
+    }
+
+    func confirm(review id: UUID? = nil) {
+        if let id, id != reviewID { return }
         guard let action = plan, phase == .review, prompt.isEmpty else { return }
+        guard Date() <= validUntil else { fail("预览已过期，请再次发出指令。"); return }
+        if case .recheck(let item) = action {
+            retarget()
+            guard !item.application.isTerminated else { fail("原应用已退出，请重新发出指令。"); return }
+            guard tracked == item.application, item.application.isActive else {
+                message = "请先切回\(item.application.localizedName ?? "原应用")的原窗口，尚未点击。"
+                return
+            }
+            do {
+                let fresh = try desktop.revalidatePress(item)
+                try reviewButton(fresh, source:"已重新核对原窗口和按钮。")
+            } catch is Desktop.WindowNotReady {
+                message = "原窗口尚未就绪。等它显示后再点「重新核对」，无需重说。"
+            } catch { fail(error.localizedDescription) }
+            return
+        }
+        if case .manipulate(let item, nil) = action, !item.application.isActive {
+            pauseButton(item)
+            return
+        }
         plan = nil
         voicePreview = nil
-        guard Date() <= validUntil else { fail("预览已过期，请再次发出指令。"); return }
         phase = .executing
+        if case .postPreview = action {
+            guard dialogue != nil, !guideOnly else { fail("请重新发起发布预览。"); return }
+            endDialogue("已切换到发布预览。")
+            beginPost(spoken:true)
+            return
+        }
         if case .computer = action {
             panel?.resignKey()
+            dialogue?.transition()
             computer.confirm()
             return
         }
+        guard !guideOnly else { fail("只引导模式禁止执行操作。"); return }
         listenForStop()
         if case .consult(let turn) = action { consult(turn); return }
         if case .analyze(let bytes, let question) = action {
@@ -460,7 +684,7 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
                     let result = try await desktop.perform(item, text: text)
                     try Task.checkCancellation()
                     finish("\(target) · 操作回读",result ?? "已请求\(text == nil ? "点击" : "输入")，未能验证结果，请查看目标窗口。")
-                case .analyze, .consult, .computer: return
+                case .analyze, .consult, .computer, .postPreview, .recheck, .choosingButton: return
                 }
             } catch { if !Task.isCancelled { fail(error.localizedDescription) } }
         }
@@ -519,9 +743,14 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
             }
             switch intent {
             case let .open(app, next):
+                actions = Self.launchActions
+                if next == nil, audio == nil, frame == nil, context == nil, !watching,
+                   actions.contains(where: { if case .open(let installed) = $0 { return installed == app }; return false }) {
+                    reviewLaunch(app, next:nil, source:"本机指令")
+                    return
+                }
                 if audio == nil, app.destination != nil { goal = "打开" + app.name }
                 if let next, case .type = Intent.parse(next) { goal = "打开" + app.name }
-                actions = Self.launchActions
             case .chat:
                 actions = Self.launchActions
                 if audio != nil, let pid = windowPID, let items = try? desktop.observe(pid:pid).items {
@@ -578,6 +807,10 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
     }
 
     private func consult(_ turn: MiniTask) {
+        if workingPID != nil, case .recording = turn.input, case .choose(let actions, _) = turn.output,
+           actions.contains(where: { if case .press(let item) = $0 { return item.canPress }; return false }) {
+            plan = .choosingButton(focusLost:false)
+        }
         title = visionStatus
         phase = .thinking
         message = "正在推理，尚未执行操作。"
@@ -619,10 +852,32 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
         }
     }
 
+    private func reviewLaunch(_ target: LaunchTarget, next: String?, source: String) {
+        workingPID = nil
+        let detail: String
+        if let url = target.destination { detail = "确认后用 Chrome 访问 " + url.absoluteString }
+        else if let next { detail = "随后重新请求模型定位控件。\n下一步 · " + next }
+        else { detail = "确认后打开\(target.name)。" }
+        review(.launch(target,next), "打开\(target.name)", "\(source)\n\(detail)")
+    }
+
+    private func reviewButton(_ item: DeskItem, source: String) throws {
+        try desktop.highlight(item)
+        review(.manipulate(item,nil), "点击「\(item.title)」", "\(source)\n应用 · \(target)\n仅执行一次点击。")
+    }
+
     private func propose(_ action: MiniTask.Action, for intent: Intent, number: Int) throws {
-        let source = "MiniCPM-o 4.5 选择了第 \(number) 项。"
-        if let pid = workingPID, (pid != windowPID || tracked?.isActive != true) {
-            throw DeskError("目标应用已切换，未执行。")
+        let source = "\(miniProfile.name) 选择了第 \(number) 项。"
+        if let pid = workingPID {
+            let changed = pid != windowPID || tracked?.isActive != true
+            if case .choosingButton(let focusLost) = plan, changed || focusLost {
+                if case .press(let item) = action, item.canPress, item.application.processIdentifier == pid {
+                    pauseButton(item)
+                    return
+                }
+                throw DeskError("目标应用已切换，未执行。")
+            }
+            if changed { throw DeskError("目标应用已切换，未执行。") }
         }
         switch action {
         case .calculate(let calculation):
@@ -630,22 +885,16 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
             review(.calculate(calculation), "在计算器中输入 \(calculation.expression)",
                    "\(source)\n将打开计算器，依次按 \(calculation.keys.joined(separator:" "))。会改变当前输入，不会自动清除。确认仅限本次算式。" + permission)
         case .open(let target):
-            workingPID = nil
             var next: String?
             if case let .open(expected, follow) = intent {
                 guard target == expected else { throw DeskError("模型选择的目标与指令不符，已停止。") }
                 next = follow
             }
-            let detail: String
-            if let url = target.destination { detail = "确认后用 Chrome 访问 " + url.absoluteString }
-            else if let next { detail = "随后重新请求模型定位控件。\n下一步 · " + next }
-            else { detail = "确认后打开\(target.name)。" }
-            review(.launch(target,next), "打开\(target.name)", "\(source)\n\(detail)")
+            reviewLaunch(target, next:next, source:source)
         case .mark(let item):
             try mark(item)
         case .press(let item):
-            try desktop.highlight(item)
-            review(.manipulate(item,nil), "点击「\(item.title)」", "\(source)\n应用 · \(target)\n仅执行一次点击。")
+            try reviewButton(item,source:source)
         case .write(let item, let text):
             try desktop.highlight(item)
             review(.manipulate(item,text), "在 \(target) 的「\(item.title)」输入", "\(source)\n将插入下方文字，已有选区会被替换。\n\n\(text)")
@@ -781,7 +1030,7 @@ struct Suggestion: Identifiable { let id: Int; let title: String; let symbol: St
 
     func switchMode() {
         clear()
-        computerMode = false
+        computerModeSetting = .off
         localChat.toggle()
     }
     func clearImage() { endWatch(); context = nil }

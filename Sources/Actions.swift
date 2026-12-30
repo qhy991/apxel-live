@@ -44,6 +44,7 @@ enum Intent {
 
     static func requestsLatestPost(_ text: String) -> Bool {
         let phrase = text.replacing(#/[\s，,。！!]/#, with: "")
+        if phrase.wholeMatch(of: #/(?:Apxel|apxel)?(?:请)?(?:帮我|给我)?(?:把|将)最新的?(?:一|1)篇小红书(?:笔记|博文)?(?:立即|现在)?(?:发出去|发了|发布出去)/#) != nil { return true }
         guard let item = phrase.firstMatch(of: #/(?:下载(?:目录|文件夹)(?:下|中|里)?的?)?最新的?(?:一|1)(?:篇|个)(?:博客|博文|笔记|小红书笔记)?/#) else { return false }
         let before = phrase[..<item.range.lowerBound].replacing(#/^请?(?:帮我|给我)?/#, with: "")
         let after = phrase[item.range.upperBound...]

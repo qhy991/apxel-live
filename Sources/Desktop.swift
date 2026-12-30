@@ -31,9 +31,14 @@ struct DeskItem {
     let title: String
     let role: String
     let canPress: Bool
+    var application: NSRunningApplication { window.app }
     var calculatorButtonIdentifier: String? {
         guard canPress, role == "AXButton", window.app.bundleIdentifier == "com.apple.calculator" else { return nil }
         return identifier
+    }
+    fileprivate var isCalculatorSidebar: Bool {
+        role == "AXButton" && window.app.bundleIdentifier == "com.apple.calculator" &&
+        (title == "显示边栏" || title == "隐藏边栏")
     }
     var canWrite: Bool { writeAttribute != nil }
     let rect: CGRect?
@@ -131,6 +136,10 @@ private extension Dictionary where Key == String, Value == AnyObject {
 }
 
 @MainActor final class Desktop {
+    struct WindowNotReady: LocalizedError {
+        var errorDescription: String? { "没有可读取的窗口，请切回目标应用后重试。" }
+    }
+
     private var overlay: NSPanel?
     private var dismiss: Task<Void, Never>?
     var trusted: Bool { AXIsProcessTrusted() }
@@ -155,7 +164,7 @@ private extension Dictionary where Key == String, Value == AnyObject {
     private static let browsers = ["com.google.Chrome", "com.apple.Safari"]
     private static let taskApps = supported.union(browsers).union(["com.apxel.Live.Lab"])
 
-    private static func blocked(_ identity: String, subrole: String) -> Bool {
+    static func blocked(_ identity: String, subrole: String) -> Bool {
         unsafeActions.contains(where: identity.lowercased().contains) ||
             ["AXCloseButton", "AXDefaultButton"].contains(subrole)
     }
@@ -173,9 +182,7 @@ private extension Dictionary where Key == String, Value == AnyObject {
             selected = root.read(keys, timeout: 0.18).applicationWindow
             guard app.isActive, !app.isTerminated, trusted else { throw ComputerStale() }
         }
-        guard let node = selected else {
-            throw ControlError("没有可读取的窗口，请切回目标应用后重试。")
-        }
+        guard let node = selected else { throw WindowNotReady() }
         let info = node.read(["AXTitle", "AXMinimized", "AXPosition", "AXSize", "AXSubrole"])
         let title = info.text("AXTitle")
         guard !Self.sensitive.contains(where: title.lowercased().contains),
@@ -200,7 +207,7 @@ private extension Dictionary where Key == String, Value == AnyObject {
         return second
     }
 
-    private func snapshot(_ window: DeskWindow, computer: Bool,
+    private func snapshot(_ window: DeskWindow, computer: Bool, toolbarOnly: Bool = false,
                           deadline: TimeInterval = ProcessInfo.processInfo.systemUptime + 0.18) -> DeskSnapshot {
         let pid = window.app.processIdentifier
         let bundle = window.app.bundleIdentifier ?? ""
@@ -275,7 +282,18 @@ private extension Dictionary where Key == String, Value == AnyObject {
                     continue
                 }
                 if children.count > limit { complete = false }
-                queue += children.prefix(limit).map { ($0, rect ?? bounds, inWeb) }
+                if toolbarOnly && CFEqual(node, window.node) {
+                    // The history table can be incomplete even when the toolbar is fully readable.
+                    let bars = children.prefix(limit).filter {
+                        let role = $0.read(["AXRole"]).text("AXRole")
+                        if role.isEmpty { complete = false }
+                        return role == "AXToolbar"
+                    }
+                    guard bars.count == 1 else { complete = false; break }
+                    queue.append((bars[0], rect ?? bounds, inWeb))
+                } else {
+                    queue += children.prefix(limit).map { ($0, rect ?? bounds, inWeb) }
+                }
             }
         }
         return DeskSnapshot(title:window.title,items:items,complete:complete && index == queue.count)
@@ -284,7 +302,12 @@ private extension Dictionary where Key == String, Value == AnyObject {
     private func resolve(_ original: DeskItem) throws -> (DeskSnapshot, DeskItem) {
         let app = original.window.app
         guard !app.isTerminated else { throw ControlError("目标应用已退出，请重新查看。") }
-        let snapshot = snapshot(try window(for:app.processIdentifier), computer:original.computer)
+        let window = try window(for:app.processIdentifier)
+        let snapshot = snapshot(window, computer:original.computer)
+        if original.isCalculatorSidebar, CFEqual(window.node, original.window.node),
+           !snapshot.complete, !snapshot.items.contains(where: \.isCalculatorSidebar) {
+            throw WindowNotReady()
+        }
         guard let live = snapshot.items.first(where: { CFEqual($0.node, original.node) }),
               live.window.app == app, CFEqual(live.window.node, original.window.node),
               live.window.title == original.window.title, live.identifier == original.identifier,
@@ -294,6 +317,16 @@ private extension Dictionary where Key == String, Value == AnyObject {
             throw ControlError("窗口、控件内容或选区已改变，请重新查看。")
         }
         return (snapshot, live)
+    }
+
+    func revalidatePress(_ original: DeskItem) throws -> DeskItem {
+        try current(original.window)
+        let (_, live) = try resolve(original)
+        guard original.canPress, live.canPress, live.rect == original.rect,
+              live.rect != nil, live.window.app.isActive else {
+            throw ControlError("原按钮已移动或不可用，请重新发出指令。")
+        }
+        return live
     }
 
     func perform(_ element: DeskItem, text: String? = nil, requireUniqueButton: Bool = false) async throws -> String? {
@@ -308,6 +341,7 @@ private extension Dictionary where Key == String, Value == AnyObject {
         var (before, live) = try resolve(element)
         try validate(live)
         if !app.isActive {
+            guard text != nil else { throw ControlError("目标应用已切换，未点击。") }
             try Task.checkCancellation()
             guard app.activate(options: []) else { throw ControlError("无法激活目标应用。") }
             for _ in 0..<12 where !app.isActive { try await Task.sleep(nanoseconds: 30_000_000) }
@@ -335,13 +369,17 @@ private extension Dictionary where Key == String, Value == AnyObject {
             result = live.node.dispatch { AXUIElementSetAttributeValue(live.node, write as CFString, text as CFString) }
         } else {
             guard text == nil && live.canPress else { throw ControlError("控件不可用。") }
+            guard live.rect == element.rect else { throw ControlError("按钮位置已改变，请重新查看。") }
             if requireUniqueButton {
                 guard before.complete, live.canPressByName, live.role == "AXButton",
                       before.items.filter({ $0.title == live.title }).count == 1 else {
                     throw ControlError("无法再次确认按钮名称唯一，已停止。")
                 }
             }
-            try Task.checkCancellation()
+            if live.isCalculatorSidebar {
+                before = snapshot(live.window, computer:live.computer, toolbarOnly:true)
+            }
+            try current(element.window)
             result = live.node.dispatch { AXUIElementPerformAction(live.node, kAXPressAction as CFString) }
         }
         guard result == .success || result == .cannotComplete else {
@@ -349,11 +387,12 @@ private extension Dictionary where Key == String, Value == AnyObject {
         }
 
         // A timeout does not establish non-delivery. Retry observation only.
-        for delay in [160, 280] {
+        for delay in live.isCalculatorSidebar ? [160, 280, 500, 850, 1300, 1800] : [160, 280] {
             try await Task.sleep(for: .milliseconds(delay))
             guard app.isActive, !app.isTerminated, trusted else { break }
             if let window = try? window(for:app.processIdentifier),
-               let change = readback(live, expected:expected, before:before, after:snapshot(window,computer:element.computer)) {
+               let change = readback(live, expected:expected, before:before,
+                                     after:snapshot(window,computer:element.computer,toolbarOnly:live.isCalculatorSidebar)) {
                 return change
             }
         }
@@ -363,6 +402,16 @@ private extension Dictionary where Key == String, Value == AnyObject {
     private func readback(_ live: DeskItem, expected: String?, before: DeskSnapshot, after: DeskSnapshot) -> String? {
         let items = after.items.filter { CFEqual($0.window.node, live.window.node) }
         let current = items.first { CFEqual($0.node, live.node) && $0.role == live.role }
+        if live.isCalculatorSidebar, expected == nil {
+            // Calculator can replace the AX node while animating the sidebar.
+            let old = before.items.filter(\.isCalculatorSidebar)
+            let new = items.filter(\.isCalculatorSidebar)
+            guard old.count == 1, CFEqual(old[0].node, live.node), old[0].title == live.title,
+                  new.count == 1, new[0].window.app == live.window.app,
+                  new[0].canPress, new[0].title != live.title,
+                  CFEqual(new[0].node, live.node) || (before.complete && after.complete) else { return nil }
+            return "按钮已从「\(live.title)」变为「\(new[0].title)」。"
+        }
         if let expected {
             guard expected != live.value else { return nil }
             if current?.value == expected { return "已核对输入框，文字已插入。" }
@@ -434,12 +483,20 @@ struct ComputerView {
     let labels: [String]
     let controlsComplete: Bool
     var controls: [ComputerControl] {
-        items.map { ComputerControl(title:$0.title,role:$0.role,canPressByName:$0.canPressByName) }
+        items.map { item in
+            let center = item.rect.flatMap { rect -> CGPoint? in
+                let visible = rect.intersection(bounds)
+                guard !visible.isEmpty else { return nil }
+                return CGPoint(x:(visible.midX - bounds.minX) / bounds.width,
+                               y:(visible.midY - bounds.minY) / bounds.height)
+            }
+            return ComputerControl(title:item.title, role:item.role, canPressByName:item.canPressByName, center:center)
+        }
     }
     var windowTitle: String { window.title }
     var bounds: CGRect { window.bounds }
     fileprivate let window: DeskWindow
-    fileprivate let windowID: CGWindowID
+    let windowID: CGWindowID
     fileprivate let items: [DeskItem]
     fileprivate let focused: AXUIElement?
     fileprivate let image: CGImage
@@ -643,5 +700,21 @@ extension Desktop {
             guard view.window.app.isActive, self.trusted else { throw DeskError("已终止拖动。") }
         }
         return nil
+    }
+}
+
+extension Desktop {
+    func setCalculatorSidebar(_ goal: CalculatorSidebar, pid: pid_t) async throws -> String {
+        let window = try activeWindow(pid)
+        guard window.app.bundleIdentifier == LaunchTarget.calculator.bundleID else { throw ComputerStale() }
+        let toolbar = snapshot(window,computer:true,toolbarOnly:true)
+        let toggles = toolbar.items.filter(\.isCalculatorSidebar)
+        try current(window)
+        guard toolbar.complete, toggles.count == 1, let toggle = toggles.first, toggle.canPress else {
+            throw DeskError("无法确认计算器边栏的状态，未点击。")
+        }
+        guard toggle.title == goal.button else { return goal.result + "无需点击。" }
+        guard try await perform(toggle) != nil else { throw DeskError("无法核实边栏变化，已停止且不会重试。") }
+        return goal.result
     }
 }

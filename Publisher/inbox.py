@@ -90,6 +90,21 @@ def retry(name):
     print("重新投递", name)
 
 
+def reviewed_job(path, source, account, review):
+    job = JOBS / ("job." + source)
+    if job.is_symlink():
+        raise ValueError("任务路径异常")
+    with tempfile.TemporaryDirectory(prefix=".review-", dir=JOBS) as temp:
+        extracted = subprocess.run([*EXTRACT, str(path), temp], capture_output=True)
+        if extracted.returncode or json.loads((Path(temp) / "input.json").read_bytes())["sourceDigest"] != source:
+            raise ValueError("无法核对原 ZIP，请重新预览。")
+        result = subprocess.run([LIVE, "--prepare-publish", str(job), account, "--reviewed", temp, *review],
+                                capture_output=True, text=True)
+        if result.returncode:
+            raise ValueError(stop_reason(result.stderr, account, "无法核对已确认的图文，请重新预览。", "PREPARE STOP: "))
+    return job
+
+
 def stage(path, source, account):
     job = JOBS / ("job." + source)
     if job.is_symlink() or (JOBS / (source + ".submitted")).exists():
@@ -157,9 +172,12 @@ def log_delivery(action, name, message):
 
 def launch(job, mode, account, *args):
     log = job / ("session-" + str(time.time_ns()) + ".log")
-    subprocess.run(["/usr/bin/open", "-n", "-g", "-W", "--stdout", str(log),
-                    "--stderr", str(log.with_suffix(".err")), str(APP),
-                    "--args", mode, str(job), account, *args], check=True)
+    # Run the bundle executable itself. macOS hands an app started through /usr/bin/open the
+    # accessibility grant of the process that started it, so publishing then stops in
+    # awaiting_accessibility however the app is authorized in System Settings.
+    with log.open("x", encoding="utf-8") as out, log.with_suffix(".err").open("x", encoding="utf-8") as err:
+        subprocess.run([str(APP / "Contents/MacOS/ApxelDesk"), mode, str(job), account, *args],
+                       stdout=out, stderr=err, check=True)
     return log
 
 
@@ -183,7 +201,7 @@ def stop_reason(output, account, fallback, prefix="APXEL STOP: "):
     return fallback
 
 
-def immediate(path, confirmation):
+def immediate(path, confirmation, review=None):
     source = eligible(path)
     account = configured_account()
     check = subprocess.run([LIVE, "--check-publish-now", account], capture_output=True, text=True)
@@ -200,10 +218,11 @@ def immediate(path, confirmation):
         return
     if confirmation != [day, token]:
         raise ValueError("日期、账号或 ZIP 内容已变化，请重新确认。")
-    job = stage(path, source, account)
+    job = reviewed_job(path, source, account, review) if review else stage(path, source, account)
     receipt = job / "receipt.json"
     before = json.loads(receipt.read_bytes())
     if (before["sourceDigest"] != source or before["account"] != account
+            or (review and before.get("title") != review[0])
             or before["state"] in ("submitting", "accepted", "listed", "scheduled")):
         raise ValueError("无法确认上次任务未提交，请先核对笔记管理。")
     if digest(path) != source:
@@ -216,6 +235,7 @@ def immediate(path, confirmation):
     record = json.loads(receipt.read_bytes())
     if (marker.read_text() != job.name or not isinstance(record, dict) or record.get("sourceDigest") != source
             or record.get("account") != account or "scheduledFor" in record
+            or (review and (record.get("title") != review[0] or record.get("infra") is not (review[2] == "1")))
             or record.get("state") != "listed"):
         raise ValueError("已尝试提交，回执不明确。请核对笔记管理，切勿重发。")
     return "小红书已接受本次即时提交，已在笔记管理中找到笔记。"
@@ -295,13 +315,14 @@ def main(argv):
             if argv[:1] == ["--run"]:
                 return
             sys.exit("队列正在处理任务，请稍后再试。")
-        if (len(argv) == 2 and argv[0] == "--check-now") or (len(argv) == 4 and argv[0] == "--publish-now"):
+        if (len(argv) == 2 and argv[0] == "--check-now") or (len(argv) == 4 and argv[0] == "--publish-now") or (
+                len(argv) == 8 and argv[0] == "--publish-reviewed"):
             path = Path(argv[1]).absolute()
             try:
-                result = immediate(path, argv[2:])
+                result = immediate(path, argv[2:4], argv[4:])
             except (ValueError, OSError, KeyError, TypeError, subprocess.CalledProcessError) as error:
                 message = str(error) if type(error) is ValueError else "无法确认提交结果，请查看发布日志和笔记管理。"
-                if argv[0] == "--publish-now":
+                if argv[0] != "--check-now":
                     log_delivery("立即发布", path.name, message)
                 sys.exit(message)
             if result:
@@ -323,7 +344,7 @@ def main(argv):
         elif len(argv) == 2 and argv[0] == "--run":
             run(argv[1])
         else:
-            sys.exit("Usage: inbox.py --check-now ZIP | --publish-now ZIP DAY TOKEN | --discover | --add ZIP ... | --retry NAME | --propose-title JOB | --install ACCOUNT | --prepare ACCOUNT | --run ACCOUNT")
+            sys.exit("Usage: inbox.py --check-now ZIP | --publish-now ZIP DAY TOKEN | --publish-reviewed ZIP DAY TOKEN TITLE PIN INFRA PREVIEW_DIR | --discover | --add ZIP ... | --retry NAME | --propose-title JOB | --install ACCOUNT | --prepare ACCOUNT | --run ACCOUNT")
 
 
 if __name__ == "__main__":

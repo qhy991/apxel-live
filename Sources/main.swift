@@ -69,11 +69,14 @@ final class DeskApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
             DispatchQueue.main.async { self?.scheduleLayout() }
         }
         size()
+        if !mode.hasPrefix("--check") || mode == "--check-voice-ax" || mode == "--check-minicpm-ax" {
+            NSWorkspace.shared.notificationCenter.addObserver(self, selector:#selector(activated(_:)), name:NSWorkspace.didActivateApplicationNotification, object:nil)
+        }
         if mode.hasPrefix("--check-computer") {
             Task { await checkComputer() }
             return
         }
-        if ["--check", "--check-panel", "--check-ocr", "--check-image", "--check-minicpm", "--check-minicpm-ax", "--check-voice", "--check-voice-ax", "--check-live"].contains(mode) {
+        if ["--check", "--check-voice-post", "--check-panel", "--check-ocr", "--check-image", "--check-minicpm", "--check-minicpm-ax", "--check-voice", "--check-voice-ax", "--check-live"].contains(mode) {
             if mode == "--check-live" { registerShortcuts() }
             Task { await check() }
             return
@@ -86,7 +89,6 @@ final class DeskApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         item.button?.target = self
         item.button?.action = #selector(toggle)
         item.button?.sendAction(on: [.leftMouseUp,.rightMouseUp])
-        NSWorkspace.shared.notificationCenter.addObserver(self, selector:#selector(activated(_:)), name:NSWorkspace.didActivateApplicationNotification, object:nil)
         registerShortcuts()
         let inputs: NSEvent.EventTypeMask = [.keyDown, .mouseMoved, .leftMouseDown, .rightMouseDown,
                                               .otherMouseDown, .scrollWheel, .leftMouseDragged]
@@ -212,6 +214,7 @@ final class DeskApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         } else if panel.isVisible { state.hide() } else { show() }
     }
     @objc private func publishCommand(_ item:NSMenuItem) {
+        guard state.native == nil else { return }
         (item.representedObject as? PublishingMenu.Item)?.run()
     }
     @objc func resetPosition() {

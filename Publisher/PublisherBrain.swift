@@ -30,9 +30,17 @@ final class PublisherBrain {
         let event, model, backend, selector, text: String
         let layers, images, prefill: Int
         let audio, warm: Bool
-        let run_ms, encode_ms, prefill_ms, decode_ms, generated, mlx_peak_mib: Int
+        let run_ms, encode_ms, prefill_ms, decode_ms, generated: Int
+        let mlx_peak_mib: Int?
     }
 
+    private let profile: MiniCPMProfile
+    private let monitorParent: Bool
+
+    init(conversation: MiniCPMProfile? = nil) {
+        profile = conversation ?? MiniCPMProfile.preferred
+        monitorParent = conversation != nil
+    }
     private let streaming = Inference.prefersLayerStreaming(defaultingTo: ProcessInfo.processInfo.physicalMemory <= 16 << 30)
     private var worker: (process: Process, input: FileHandle, output: FileHandle)?
 
@@ -46,6 +54,7 @@ final class PublisherBrain {
     }
 
     private func start() throws {
+        try profile.requireReady()
         guard let script = Bundle.main.url(forResource:"voice",withExtension:"py"),
               FileManager.default.isReadableFile(atPath: script.path) else {
             throw DeskError("未找到 Apxel Live 的本机推理组件。")
@@ -54,7 +63,7 @@ final class PublisherBrain {
         p.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
         p.arguments = ["-p", "(version 1)(allow default)(deny network*)",
                        "/usr/bin/python3", "-I", "-u", script.path, "--publisher"]
-        p.environment = Inference.miniCPMEnvironment(streaming: streaming)
+        p.environment = profile.environment(streaming: streaming)
         p.standardInput = input
         p.standardOutput = output
         p.standardError = FileHandle.nullDevice
@@ -63,7 +72,7 @@ final class PublisherBrain {
         worker = (p, input.fileHandleForWriting, output.fileHandleForReading)
     }
 
-    private func infer(_ question: String, image: Data, timeout: TimeInterval = 120) throws -> Reply {
+    private func infer(_ question: String, image: Data, timeout: TimeInterval? = nil) throws -> Reply {
         guard question.unicodeScalars.count <= 1500 else { throw DeskError("本机模型输入过长。") }
         if worker?.process.isRunning != true {
             close()
@@ -75,13 +84,18 @@ final class PublisherBrain {
             request.append(10)
             try session.input.write(contentsOf: request)
             var line = Data()
-            var fd = pollfd(fd: session.output.fileDescriptor, events: Int16(POLLIN), revents: 0)
-            let until = ProcessInfo.processInfo.systemUptime + timeout
+            var descriptors = [pollfd(fd:session.output.fileDescriptor,events:Int16(POLLIN),revents:0)]
+            if monitorParent {
+                descriptors.append(pollfd(fd:STDIN_FILENO,events:Int16(POLLIN),revents:0))
+            }
+            let count = nfds_t(descriptors.count)
+            let until = ProcessInfo.processInfo.systemUptime + (timeout ?? profile.timeout)
             while line.last != 10 {
                 let remaining = Int32(1000 * (until - ProcessInfo.processInfo.systemUptime))
-                guard remaining > 0, poll(&fd, 1, remaining) > 0 else {
+                guard remaining > 0, poll(&descriptors, count, remaining) > 0 else {
                     throw DeskError("本机模型响应超时或被中断。")
                 }
+                if monitorParent && descriptors[1].revents != 0 { throw CancellationError() }
                 let bytes = session.output.availableData
                 guard !bytes.isEmpty, line.count + bytes.count < 65536 else {
                     throw DeskError("本机模型没有返回有效响应。")
@@ -103,10 +117,10 @@ final class PublisherBrain {
                 }
             }
             let r = try decoder.decode(Reply.self, from: line)
-            guard r.event == "done", r.model == "MiniCPM-o-4_5-Q4_K_M.gguf",
-                  r.backend == "apxinf-metal", r.selector == "apxinf-mlx", r.layers == 36,
+            guard r.event == "done", profile.matches(model:r.model, backend:r.backend, selector:r.selector, layers:r.layers),
+                  profile == .v55 || r.mlx_peak_mib != nil,
                   r.images > 0, r.prefill > 0, !r.audio else {
-                throw DeskError("未验证本机 MiniCPM-o 4.5 推理结果，已停止。")
+                throw DeskError("未验证本机 \(profile.name) 推理结果，已停止。")
             }
             return r
         } catch {
@@ -117,12 +131,13 @@ final class PublisherBrain {
     }
 
     private func record(_ reply: Reply, _ field: String, _ value: String) throws {
-        let fields: [String: Any] = [
-            "backend": reply.backend, "layers": reply.layers, field: value,
-            "mode": streaming ? "streamed" : "resident", "warm": reply.warm,
+        var fields: [String: Any] = [
+            "model": reply.model, "backend": reply.backend, "layers": reply.layers, field: value,
+            "mode": profile == .v55 ? "omni55" : (streaming ? "streamed" : "resident"), "warm": reply.warm,
             "run_ms": reply.run_ms, "encode_ms": reply.encode_ms, "prefill_ms": reply.prefill_ms,
-            "decode_ms": reply.decode_ms, "generated": reply.generated, "mlx_peak_mib": reply.mlx_peak_mib
+            "decode_ms": reply.decode_ms, "generated": reply.generated
         ]
+        if profile == .v45 { fields["mlx_peak_mib"] = reply.mlx_peak_mib }
         FileHandle.standardError.write(try JSONSerialization.data(withJSONObject: fields) + Data([10]))
     }
 
@@ -170,7 +185,7 @@ final class PublisherBrain {
         for retry in [false, true] {
             let reply: Reply
             do {
-                reply = try infer(sourceText.prompt(retry: retry), image: jpeg, timeout: 480)
+                reply = try infer(sourceText.prompt(retry: retry), image: jpeg, timeout: profile == .v45 ? 480 : nil)
             } catch is InferenceLimit {
                 logStep("TITLE limit")
                 continue

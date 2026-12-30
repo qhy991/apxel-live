@@ -10,8 +10,10 @@ protocol ComposerControl {
 extension Array where Element: ComposerControl {
     func imageTab(in viewport: CGRect) -> Element? {
         let tabs = filter { item in
+            // The creator page also exposes a 1 by 1 static text carrying the same label as its
+            // real tab (64 wide by 22 high), so size is what separates the entry from the noise.
             guard item.role == "AXStaticText", item.name == "上传图文", item.enabled,
-                  let box = item.bounds else { return false }
+                  let box = item.bounds, box.width >= 8, box.height >= 8 else { return false }
             return viewport.contains(CGPoint(x: box.midX, y: box.midY))
         }
         return tabs.count == 1 ? tabs.first : nil

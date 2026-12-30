@@ -13,7 +13,8 @@ extension DeskApp {
         print(name,host.bounds.size)
     }
     private func waitForResult() async throws {
-        for _ in 0..<1250 {
+        let deadline = ContinuousClock.now + .seconds(state.miniProfile.timeout + 5)
+        while ContinuousClock.now < deadline {
             if [.idle,.review,.failed].contains(state.phase) { break }
             try await Task.sleep(for:.milliseconds(100))
         }
@@ -170,12 +171,50 @@ extension DeskApp {
     private func checkCalculatorControls(_ fixtures: URL? = nil) async throws {
         guard state.access else { throw DeskError("Apxel Live 尚无辅助功能授权，未操作窗口。") }
         let calculator = "com.apple.calculator"
-        func approve(_ title: String) async throws {
+        func approve(_ title: String, original: NSRunningApplication? = nil, interrupt: NSRunningApplication? = nil) async throws {
             guard state.phase == .review, state.reviewLabel == "本机推理" else {
                 throw DeskError("未准备好推理请求。\(state.message)")
             }
             state.confirm()
+            if let interrupt {
+                // Inject the notification without bringing another app to the front.
+                state.frontChanged(interrupt)
+                state.retarget()
+                guard state.phase == .thinking else { throw DeskError("失焦中断了按钮识别。") }
+            }
             try await waitForResult()
+            if interrupt != nil || state.needsRecheck {
+                guard let original, !original.isTerminated, original.bundleIdentifier == calculator,
+                      state.needsRecheck, state.phase == .review, state.title == "已暂停 · " + title else {
+                    throw DeskError("未在原计算器上得到预期的暂停预览。未点击。")
+                }
+                let oldReview = state.reviewID
+                // Only this regression acts as the user returning to the original Calculator.
+                if !original.isActive {
+                    print("paused in background",state.title)
+                    guard original.activate(options:[]) else { throw DeskError("无法切回原计算器。未点击。") }
+                    for _ in 0..<30 where !original.isActive { try await Task.sleep(for:.milliseconds(50)) }
+                    try await Task.sleep(for:.milliseconds(300))
+                }
+                guard original.isActive, NSWorkspace.shared.frontmostApplication == original,
+                      state.needsRecheck, state.reviewID == oldReview else {
+                    throw DeskError("原计算器未回到前台或预览已改变。未点击。")
+                }
+                // Activation can precede the focused window becoming readable.
+                let deadline = ContinuousClock.now + .seconds(4)
+                repeat {
+                    state.confirm(review:oldReview)
+                    if !state.needsRecheck || state.reviewID != oldReview || !original.isActive { break }
+                    print("waiting for the original Calculator window",state.message)
+                    try await Task.sleep(for:.milliseconds(250))
+                } while ContinuousClock.now < deadline
+                state.confirm(review:oldReview)
+                guard state.reviewID != oldReview, state.phase == .review, !state.needsRecheck else {
+                    throw DeskError("重新核对未生成独立的确认预览。\(state.message)")
+                }
+                print(interrupt != nil ? "simulated focus change" : "focus change",
+                      "checked original button and ignored stale confirmation")
+            }
             guard state.phase == .review, state.reviewLabel == "确认执行", state.title == title else {
                 throw DeskError("与测试目标不符，已停止。\(state.title)")
             }
@@ -187,7 +226,7 @@ extension DeskApp {
         if let fixtures {
             state.receiveVoice(try Data(contentsOf:fixtures.appendingPathComponent("calc.wav")),hint:"请帮我打开计算器。")
         } else {
-            state.example("打开计算器")
+            state.request(try MiniTask(goal:"打开计算器",app:"桌面",actions:Desk.launchActions,intent:.open(.calculator,nil)))
         }
         try await approve("打开计算器")
         guard let app = NSWorkspace.shared.frontmostApplication, app.bundleIdentifier == calculator else {
@@ -198,9 +237,19 @@ extension DeskApp {
             guard app.isActive else { throw DeskError("已切换应用。") }
             return try reader.observe(pid: app.processIdentifier).items.filter(\.canPress)
         }
-        try await Task.sleep(for: .milliseconds(400))
         let toggle = ["显示边栏", "隐藏边栏"]
-        let initial = try buttons()
+        func settledButtons() async throws -> [DeskItem] {
+            let deadline = ContinuousClock.now + .seconds(4)
+            repeat {
+                try await Task.sleep(for:.milliseconds(250))
+                do {
+                    let controls = try buttons()
+                    if controls.contains(where: { toggle.contains($0.title) }) { return controls }
+                } catch is Desktop.WindowNotReady { continue }
+            } while ContinuousClock.now < deadline
+            throw DeskError("原计算器窗口仍不可读，已停止。")
+        }
+        let initial = try await settledButtons()
         print("buttons", initial.count, "seven", initial.contains { $0.title == "7" })
         guard let first = initial.first(where: { toggle.contains($0.title) })?.title,
               let second = toggle.first(where: { $0 != first }) else { throw DeskError("未发现计算器边栏开关。") }
@@ -217,9 +266,13 @@ extension DeskApp {
             let goal = "点击" + from
             let audio = try fixtures.map { try Data(contentsOf:$0.appendingPathComponent(from == "显示边栏" ? "bar.wav" : "close.wav")) }
             state.request(try MiniTask(goal:goal, app:"计算器", actions:actions, intent:Intent.parse(goal), audio:audio))
-            try await approve("点击「\(from)」")
-            guard try buttons().contains(where: { $0.title == to }) else {
-                throw DeskError("未核实边栏变化，请查看计算器。")
+            let interrupt = fixtures != nil && from == first
+                ? NSRunningApplication.runningApplications(withBundleIdentifier:"com.apple.finder").first : nil
+            try await approve("点击「\(from)」", original:fixtures == nil ? nil : app, interrupt:interrupt)
+            let live = try await settledButtons().filter { toggle.contains($0.title) }
+            guard live.count == 1, live[0].title == to,
+                  state.message.contains("「\(from)」变为「\(to)」") else {
+                throw DeskError("边栏状态与浮窗回读未能同时核实。请先查看计算器，勿重复点击。")
             }
             print("verified", from, "->", to)
         }
@@ -272,15 +325,22 @@ extension DeskApp {
     func check() async {
         do {
             print("AX permission",state.access)
-            if CommandLine.arguments[1] == "--check-panel" {
+            if CommandLine.arguments[1] == "--check-voice-post" {
+                try await checkVoicePost()
+            } else if CommandLine.arguments[1] == "--check-panel" {
                 try await checkPanel()
             } else if CommandLine.arguments[1] == "--check-live" {
                 guard CommandLine.arguments.count == 3 else { throw DeskError("缺少语音样本目录。") }
                 try await checkLive(URL(fileURLWithPath:CommandLine.arguments[2]))
             } else if ["--check-voice", "--check-voice-ax"].contains(CommandLine.arguments[1]) {
-                guard CommandLine.arguments.count == 3 else { throw DeskError("缺少语音样本目录。") }
-                let fixtures = URL(fileURLWithPath:CommandLine.arguments[2])
-                if CommandLine.arguments[1] == "--check-voice" { try await checkVoice(fixtures) }
+                let args = CommandLine.arguments
+                guard args.count == 3 || (args.count == 5 && args[3] == "-MiniCPMVersion" &&
+                      args[4] == state.miniProfile.rawValue) else {
+                    throw DeskError("请提供语音样本目录。可在目录后加 -MiniCPMVersion 5.5 或 4.5。")
+                }
+                print("profile",state.miniProfile.label)
+                let fixtures = URL(fileURLWithPath:args[2])
+                if args[1] == "--check-voice" { try await checkVoice(fixtures) }
                 else { try await checkCalculatorControls(fixtures) }
             } else if CommandLine.arguments[1] == "--check-minicpm" {
                 try await checkMiniCPM()
@@ -333,5 +393,51 @@ extension DeskApp {
             state.stop()
             exit(1)
         }
+    }
+}
+
+// Fixture-only. Never opens a microphone or creates a live publishing session.
+extension DeskApp {
+    private func checkVoicePost() async throws {
+        let args = CommandLine.arguments
+        guard args.count >= 3 else { throw DeskError("缺少演练图文包。") }
+        let audio = args.count > 3 && !args[3].hasPrefix("-") ? try Data(contentsOf:URL(fileURLWithPath:args[3])) : nil
+        if let audio, !audio.starts(with:Data("RIFF".utf8)) { throw DeskError("需要 WAV 语音样本。") }
+        state.beginPost(archive:URL(fileURLWithPath:args[2]),spoken:false,wav:audio)
+        guard let session = state.post, session.rehearsal else { throw DeskError("演练未启动。") }
+        func ready() async throws -> String {
+            for _ in 0..<7200 {
+                if let code = session.readyCode { return code }
+                if session.phase == .ended || session.phase == .paused { throw DeskError(session.message) }
+                try await Task.sleep(for:.milliseconds(150))
+            }
+            throw DeskError("演练超时。")
+        }
+        session.receive("等一下",final:true)
+        guard session.phase == .paused else { throw DeskError("暂停未生效。") }
+        session.receive("继续",final:true)
+        let first = try await ready()
+        print("reviewed first proposal",session.message)
+        try await save("post-first")
+        session.receive("确认发布" + first,final:false)
+        session.input = "确认发布" + first
+        session.sendInput()
+        session.input = ""
+        session.confirm(first)
+        guard session.readyCode == nil, session.editable else { throw DeskError("部分转写触发了确认。") }
+        session.receive("等一下，标题里加上 Mini CPM",final:true)
+        let next = try await ready()
+        guard first != next, session.preview?.preview.draft.title.contains("MiniCPM") == true else {
+            throw DeskError("改题没有使旧确认失效。")
+        }
+        print("reviewed title",session.preview?.preview.draft.title ?? "",session.message)
+        try await save("post-amended")
+        session.receive("确认发布" + first,final:true)
+        guard session.readyCode == next else { throw DeskError("旧确认被错误接受。") }
+        session.receive("确认发布" + next,final:true)
+        guard session.phase == .ended, session.message.contains("演练完成") else { throw DeskError("未核对到演练结果。") }
+        session.close()
+        guard state.post == nil else { throw DeskError("会话未释放。") }
+        print("rehearsal: pause, resume, title change, stale & partial rejection, current consent, no submission")
     }
 }

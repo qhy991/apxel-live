@@ -22,6 +22,8 @@ import Foundation
         precondition(other.imageTab(in: window) == nil)
         precondition((other + [tab]).imageTab(in: window) == tab)
         precondition([tab, tab].imageTab(in: window) == nil)
+        let pixel = Item(name: "上传图文", role: "AXStaticText", bounds: CGRect(x: 480, y: 481, width: 1, height: 1))
+        precondition((other + [tab, pixel]).imageTab(in: window) == tab)
 
         let now = PublicationTime.immediate(day: "2026-12-27")
         let later = PublicationTime.scheduled("2026-12-28 12:00")

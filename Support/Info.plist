@@ -6,14 +6,14 @@
 <key>CFBundleDisplayName</key><string>Apxel Live</string>
 <key>CFBundleExecutable</key><string>ApxelDesk</string>
 <key>CFBundleIconFile</key><string>Desk.icns</string>
-<key>CFBundleVersion</key><string>11</string>
-<key>CFBundleShortVersionString</key><string>0.9.0</string>
+<key>CFBundleVersion</key><string>16</string>
+<key>CFBundleShortVersionString</key><string>0.13.0</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>LSUIElement</key><true/>
 <key>NSPrincipalClass</key><string>NSApplication</string>
-<key>NSMicrophoneUsageDescription</key><string>录入语音指令。开启语音停止后，任务期间在本机监听暂停或改口指令。</string>
+<key>NSMicrophoneUsageDescription</key><string>录入语音指令。连续对话会在本机听取目标、改口和暂停，结束对话后停止监听。语音发布期间在本机听取改题、暂停、取消和确认，确认或退出后停止监听。</string>
 <key>NSSpeechRecognitionUsageDescription</key><string>在本机识别电脑任务、暂停与改口指令。</string>
 <key>NSAccessibilityUsageDescription</key><string>执行已确认的桌面操作，以及为投递的笔记核对账号、填写内容并提交小红书定时发布。</string>
 <key>NSAudioCaptureUsageDescription</key><string>只使用麦克风输入语音，不录制其他应用的音频。</string>

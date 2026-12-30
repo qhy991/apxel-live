@@ -3,6 +3,7 @@ import base64
 import fcntl
 import io
 import json
+import os
 from pathlib import Path
 import re
 import signal
@@ -15,9 +16,13 @@ import wave
 
 PUBLISHER = sys.argv[1:] == ["--publisher"]
 ASSETS = Path(__file__).resolve().parent
-ENGINE = ASSETS.parent / "MacOS/desk-voice-engine"
-WEIGHTS = Path.home() / "Models/MiniCPM-o-4_5-gguf"
-MODEL = "MiniCPM-o-4_5-Q4_K_M.gguf"
+VERSION = os.environ.get("APXEL_MINICPM", "4.5")
+O55 = VERSION == "5.5"
+STEM = "MiniCPM-o-" + VERSION.replace(".", "_")
+ENGINE = ASSETS.parent / "MacOS" / ("desk-omni55" if O55 else "desk-voice-engine")
+WEIGHTS = Path.home() / "Models" / (STEM + "-gguf")
+MODEL = STEM + "-Q4_K_M.gguf"
+EXPECTED = (40, "llama.cpp-omni", "greedy") if O55 else (36, "apxinf-metal", "apxinf-mlx")
 RATE = 16000
 MAX_LINE = 16 * 1024 * 1024
 
@@ -66,8 +71,9 @@ class Engine:
                 result = json.loads(line[len(b"DESK_RESULT "):])
                 if "limit" in result:
                     return {"event": "limit", "text": "输入或回答过长，请缩短指令。本轮未执行。"}
-                if (result["layers"] != 36 or result["prefill"] <= 0 or result["images"] <= 0
-                        or result["backend"] != "apxinf-metal" or result["selector"] != "apxinf-mlx"
+                if ((result["layers"], result["backend"], result["selector"]) != EXPECTED
+                        or result.get("model", None if O55 else MODEL) != MODEL
+                        or result["prefill"] <= 0 or result["images"] <= 0
                         or (result["audio_tokens"] > 0) != ("question" not in request)):
                     raise RuntimeError()
                 result["warm"] = warm
@@ -97,11 +103,13 @@ def answer(line, engine):
         prompt = {"directory": tmp}
         if "audio" in request:
             audio = pcm(base64.b64decode(request["audio"], validate=True))
-            guide = pcm((ASSETS / "guide.wav").read_bytes())
-            (directory / "in_0000.wav").symlink_to(ASSETS / "reference.wav")
+            if not O55:
+                guide = pcm((ASSETS / "guide.wav").read_bytes())
+                (directory / "in_0000.wav").symlink_to(ASSETS / "reference.wav")
+                audio += bytes(2 * RATE * 150 // 1000) + guide
             with wave.open(str(directory / "in_0001.wav"), "wb") as dest:
                 dest.setparams((1, 2, RATE, 0, "NONE", "not compressed"))
-                dest.writeframes(audio + bytes(2 * RATE * 150 // 1000) + guide)
+                dest.writeframes(audio)
         else:
             question = request["question"]
             if not isinstance(question, str) or not question.strip() or len(question) > 1500:
@@ -164,7 +172,7 @@ def serve(engine, lock):
             return
         # The publisher enforces a per-request deadline in PublisherBrain.
         if not PUBLISHER:
-            signal.alarm(110)
+            signal.alarm(295 if O55 else 110)
         try:
             event = answer(line, engine)
         except TimeoutError:
@@ -186,8 +194,11 @@ if __name__ == "__main__":
     signal.signal(signal.SIGALRM, timeout)
     for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, stop)
+    if VERSION not in {"4.5", "5.5"}:
+        error("未知的 MiniCPM-o 版本，已停止。")
+        sys.exit(1)
     if not (WEIGHTS / MODEL).is_file():
-        error("未找到 MiniCPM-o 4.5，请检查 ~/Models/MiniCPM-o-4_5-gguf。")
+        error(f"未找到 MiniCPM-o {VERSION}，请检查 ~/Models/{WEIGHTS.name}。")
         sys.exit(1)
     engine = Engine()
     with open(Path(tempfile.gettempdir()) / "com.apxel.Desk.VoiceLocal.lock", "a") as lock:

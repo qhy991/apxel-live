@@ -13,6 +13,6 @@ printf '%s\n' "$prepared"
 job=$(printf '%s\n' "$prepared" | sed -n 's/^APXEL_JOB=//p')
 test -s "$job/draft.sha256"
 "$app/Contents/MacOS/ApxelDesk" --prepare-publish "$job" "$2" --classify
-/usr/bin/open -n -g -W --stdout "$job/session.log" --stderr "$job/session.err" "$app" --args --schedule "$job" "$2"
+"$app/Contents/MacOS/ApxelDesk" --schedule "$job" "$2" > "$job/session.log" 2> "$job/session.err"
 cat "$job/session.log"
 grep -Eq '^STATE (scheduled|listed) ' "$job/session.log"
