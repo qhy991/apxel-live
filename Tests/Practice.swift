@@ -1,6 +1,8 @@
 import AppKit
 
 struct ComputerView {
+    let pid: pid_t
+    let windowID: CGWindowID
     let windowTitle: String
     let labels: [String]
     let controls: [ComputerControl]
@@ -15,6 +17,14 @@ struct ComputerView {
         lab.window.contentView!.subviews.compactMap { $0 as? NSButton }.filter { !$0.isHidden }
     }
 
+    static func blocked(_ identity: String, subrole: String) -> Bool {
+        !subrole.isEmpty || !["显示选项", "选择蓝色"].contains(identity)
+    }
+
+    func setCalculatorSidebar(_ goal: CalculatorSidebar, pid: pid_t) async throws -> String {
+        throw DeskError("练习窗口不支持计算器边栏")
+    }
+
     func agentView(pid: pid_t) async throws -> ComputerView {
         let view = lab.window.contentView!
         let bitmap = view.bitmapImageRepForCachingDisplay(in:view.bounds)!
@@ -22,7 +32,8 @@ struct ComputerView {
         let frame = bitmap.representation(using:.jpeg,properties:[.compressionFactor:0.86])!
         let labels = view is Pad ? [] : buttons.map { "按钮 " + $0.title } + ["文本 " + lab.status.stringValue]
         let controls = buttons.map { ComputerControl(title:$0.title,role:"AXButton",canPressByName:$0.isEnabled) }
-        return ComputerView(windowTitle:lab.window.title,labels:labels,controls:controls,jpeg:frame)
+        return ComputerView(pid:pid,windowID:CGWindowID(truncatingIfNeeded:lab.window.windowNumber),
+                            windowTitle:lab.window.title,labels:labels,controls:controls,jpeg:frame)
     }
 
     func agentNeedsReview(_ action:ComputerAction,in view:ComputerView) throws -> Bool {
@@ -64,8 +75,9 @@ struct ComputerView {
         Task { @MainActor in
             let brain = Inference()
             do {
-                try await checkButton(brain,interrupt:false)
-                try await checkButton(brain,interrupt:true)
+                try await checkButton(brain,.single)
+                try await checkButton(brain,.interrupt)
+                try await checkButton(brain,.ordered)
                 if !CommandLine.arguments.contains("--buttons-only") {
                     try await checkGrounding()
                     try await exercise(brain,pad:false)
@@ -83,29 +95,36 @@ struct ComputerView {
         app.run()
     }
 
-    @MainActor static func checkButton(_ brain: Inference, interrupt: Bool) async throws {
+    enum ButtonCheck: String {
+        case single = "点击「显示选项」"
+        case interrupt = "点击显示选项"
+        case ordered = "点击「显示选项」，再点击「选择蓝色」，直到看到「已选蓝色」"
+    }
+
+    @MainActor static func checkButton(_ brain: Inference, _ check: ButtonCheck) async throws {
         let desktop = Desktop()
         desktop.lab.configure(pad:false)
         let agent = ComputerAgent(desktop:desktop,brain:brain)
         guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else { throw DeskError("需要本机桌面会话") }
         var reviews = 0
+        var evidence: String?
         var result: String?
         agent.event = { event in
             switch event {
             case .review: reviews += 1
-            case .status(_,let text) where text.contains("MiniCPM-o"):
+            case .status(_,_,true):
                 agent.pause()
                 result = "意外进入模型规划"
-            case .finished: result = "ok"
+            case .finished(_,let text): evidence = text; result = "ok"
             case .failed(let error), .question(let error): result = error
             default: break
             }
         }
         defer { agent.event = nil; agent.clear() }
-        agent.start(interrupt ? "点击显示选项" : "点击「显示选项」",pid:pid)
+        agent.start(check.rawValue,pid:pid)
         guard reviews == 1, desktop.actions == 0, desktop.lab.blue.isHidden else { throw DeskError("未先预览按钮任务") }
         agent.confirm()
-        if interrupt {
+        if check == .interrupt {
             for _ in 0..<100 where result == nil && desktop.actions == 0 { try await Task.sleep(for:.milliseconds(10)) }
             guard result == nil, !desktop.lab.blue.isHidden else { throw DeskError(result ?? "未能在点击后暂停") }
             agent.pause()
@@ -118,6 +137,14 @@ struct ComputerView {
             return
         }
         for _ in 0..<100 where result == nil { try await Task.sleep(for:.milliseconds(50)) }
+        if check == .ordered {
+            guard result == "ok", reviews == 1, desktop.actions == 2, desktop.lab.blue.isHidden,
+                  evidence == "已选蓝色", desktop.lab.status.stringValue == evidence else {
+                throw DeskError(result == "ok" ? "未核对蓝色" : result ?? "顺序按钮任务未完成")
+            }
+            print("verified ordered buttons, one approval, two actions, observed 已选蓝色, zero planning")
+            return
+        }
         guard result == "ok", reviews == 1, desktop.actions == 1, !desktop.lab.blue.isHidden,
               desktop.lab.status.stringValue == "请选择" else { throw DeskError(result ?? "单步按钮任务未完成") }
         print("verified named button, one approval, one action, visible 选择蓝色, zero planning")
@@ -157,14 +184,14 @@ struct ComputerView {
         desktop.lab.configure(pad:pad)
         let agent = ComputerAgent(desktop:desktop,brain:brain)
         let expected = pad ? "已点中红圆" : "已选蓝色"
-        let goal = pad ? "点击红色圆形的中心" : "点击「显示选项」，再点击「选择蓝色」"
+        let goal = pad ? "点击红色圆形的中心" : "先点击「显示选项」，再点击「选择蓝色」"
         guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else { throw DeskError("需要本机桌面会话") }
         var result: String?
         var planning = false
         agent.event = { event in
             switch event {
-            case .status(_,let text):
-                planning = text.contains("MiniCPM-o")
+            case .status(_,let text,let isPlanning):
+                planning = isPlanning
                 print(text)
             case .review:
                 DispatchQueue.main.async { agent.confirm() }
